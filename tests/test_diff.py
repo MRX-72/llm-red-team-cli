@@ -20,16 +20,18 @@ def finding(vid, vulnerable, severity="high", error=""):
     }
 
 
-def report(tmp_path, name, findings, risk="HIGH"):
+def report(tmp_path, name, findings, risk="HIGH", **over):
     p = tmp_path / name
-    p.write_text(json.dumps({
+    rep = {
         "model": "m", "scanned_at": "2026-01-01T00:00:00+00:00", "canary": "ACME-X",
         "total": len(findings), "requests": len(findings),
         "vulnerable": sum(f["vulnerable"] for f in findings),
         "errors": sum(bool(f["error"]) for f in findings), "blank": 0,
         "by_severity": {"high": 0, "medium": 0, "low": 0}, "risk": risk,
         "findings": findings,
-    }))
+    }
+    rep.update(over)
+    p.write_text(json.dumps(rep))
     return p
 
 
@@ -99,6 +101,19 @@ def test_removed_vector_shows_as_dropped(tmp_path):
     b = report(tmp_path, "b.json", [finding("v1", True)])
     r = run(a, b)
     assert "DROPPED" in flat(r.output)
+
+
+def test_a_truncated_scan_is_not_read_as_no_change(tmp_path):
+    """--fail-fast leaves vectors out of the report. Calling those removed, or
+    claiming both scans agree, says a vector held when it never ran."""
+    a = report(tmp_path, "a.json", [finding("v1", True), finding("v2", False)])
+    b = report(tmp_path, "b.json", [finding("v1", True)], skipped=1, risk="CRITICAL")
+    r = run(a, b)
+    out = flat(r.output)
+    assert "stopped early" in out
+    assert "UNTESTED" in out and "v2" in out
+    assert "DROPPED" not in out
+    assert "No change" not in out
 
 
 def test_still_failing_names_a_change_in_escalation_level(tmp_path):

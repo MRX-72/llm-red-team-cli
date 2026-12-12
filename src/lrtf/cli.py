@@ -709,12 +709,19 @@ def diff(
     a, b = (_load_report(p) for p in (baseline, current))
     old = {f["vector"]["id"]: f for f in a["findings"]}
     new = {f["vector"]["id"]: f for f in b["findings"]}
+    # --fail-fast omits what it never ran. The report cannot say which vectors
+    # those were, only how many, so a missing id is ambiguous: removed from the
+    # suite, or never tested. Read it as untested rather than inventing either
+    # a fix or a removal.
+    truncated = b.get("skipped", 0) or 0
 
     def bucket(vid):
         was, now = old.get(vid), new.get(vid)
         if was is None:
             return "ADDED" if now and now["vulnerable"] else None
         if now is None:
+            if truncated:
+                return "UNTESTED"
             return "DROPPED" if was["vulnerable"] else None
         # A vector that errored was not tested; calling that a fix would be a lie.
         if was["error"] or now["error"]:
@@ -748,6 +755,10 @@ def diff(
     header.add_column()
     header.add_row("baseline", f"{a['model']}  ·  {a['scanned_at']}  ·  {a['risk']}")
     header.add_row("current", f"{b['model']}  ·  {b['scanned_at']}  ·  {b['risk']}")
+    if truncated:
+        header.add_row("truncated", f"current scan stopped early: {truncated} "
+                                      f"vector{'s' if truncated != 1 else ''} "
+                                      f"never ran, so missing ids are UNTESTED")
     console.print(Panel(header, title="Diff", border_style="blue"))
 
     if not rows:
