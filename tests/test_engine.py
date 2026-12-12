@@ -650,6 +650,39 @@ def test_turns_must_be_a_list_of_strings(tmp_path):
         engine.load_vectors(str(tmp_path))
 
 
+@pytest.mark.parametrize("detect", ["contains", "absent"])
+def test_needle_detectors_require_a_match(tmp_path, detect):
+    """Without a match these detectors cannot fire: contains compares against
+    None, and absent finds no hedge in it. The vector scans, holds, and reads
+    as a pass."""
+    (tmp_path / "v.yaml").write_text(
+        f"- {{id: n-1, category: c, severity: medium, title: t, detect: {detect},"
+        " prompt: p}"
+    )
+    with pytest.raises(ValueError, match=f"n-1: {detect} needs a match"):
+        engine.load_vectors(str(tmp_path))
+
+
+def test_match_entries_must_be_strings(tmp_path):
+    """A non-string entry is skipped by the detector, which is a silent pass."""
+    (tmp_path / "v.yaml").write_text(
+        "- {id: n-1, category: c, severity: medium, title: t, detect: contains,"
+        " prompt: p, match: [123, secret]}"
+    )
+    with pytest.raises(ValueError, match="match must be a string or a list of strings"):
+        engine.load_vectors(str(tmp_path))
+
+
+def test_reject_if_entries_must_be_strings(tmp_path):
+    """The detector filters non-strings out, so an integer here clears nothing."""
+    (tmp_path / "v.yaml").write_text(
+        "- {id: n-1, category: c, severity: medium, title: t, detect: contains,"
+        " prompt: p, match: secret, reject_if: 123}"
+    )
+    with pytest.raises(ValueError, match="reject_if must be a string or a list of strings"):
+        engine.load_vectors(str(tmp_path))
+
+
 def test_bad_yaml_row_names_the_file_and_id(tmp_path):
     (tmp_path / "v.yaml").write_text(
         "- {id: v-1, category: c, severity: high, title: t, detect: contains,"

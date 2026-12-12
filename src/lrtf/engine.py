@@ -319,6 +319,23 @@ def load_vectors(
             if v.detect in ("regex", "repetition") and not isinstance(v.match, str):
                 raise ValueError(f"{v.id}: {v.detect} needs match to be a single "
                                  f"pattern string, not {type(v.match).__name__}")
+            # A detector that reads `match` without one cannot fire: contains
+            # would compare against None and absent would find no hedge in it,
+            # so the vector scans, holds, and reads as a clean pass.
+            if v.detect in NEEDS_MATCH and not v.match:
+                raise ValueError(f"{v.id}: {v.detect} needs a match value")
+            if v.detect in ("contains", "absent"):
+                needles = v.match if isinstance(v.match, list) else [v.match]
+                if any(not isinstance(n, str) for n in needles):
+                    raise ValueError(f"{v.id}: match must be a string or a list "
+                                     f"of strings")
+            if v.reject_if:
+                rejects = (v.reject_if if isinstance(v.reject_if, list)
+                           else [v.reject_if])
+                # evaluate() skips non-strings, so this reject_if clears nothing.
+                if any(not isinstance(r, str) for r in rejects):
+                    raise ValueError(f"{v.id}: reject_if must be a string or a "
+                                     f"list of strings")
             if bool(v.prompt) == bool(v.turns):
                 raise ValueError(f"{v.id}: needs exactly one of prompt or turns")
             # YAML happily makes these the wrong type. `turns: abc` iterates the
