@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A vector file with a YAML syntax error printed a PyYAML traceback.
+- `prompt`, `turns`, `match`, `reject_if`, `severity` and `min_hits` were not
+  checked before a scan, so a wrong type either failed after the requests were
+  paid for, silently never fired, or scored a leak as PASS.
+- `--repeat 0` raised IndexError, `--workers 0` raised ValueError, and a
+  negative `--rpm` was accepted.
+- A report path whose parent directory did not exist raised OSError after the
+  scan had run.
+- Audio decoding turned an all-dash message into dots and joined words across
+  a newline; `lint` checked audio payloads against the image font, and an
+  unknown media kind raised instead of reporting E014.
+- `verify --write` kept a cleared finding in the escalation summary.
+- `diff` called vectors a truncated scan never ran "dropped", and could report
+  no change for them.
+
 ## 0.7.0
 
 ### Added
