@@ -43,6 +43,20 @@ def _load_report(path: pathlib.Path) -> dict:
     return data
 
 
+def _write(path: pathlib.Path, text: str) -> None:
+    """Write a report, failing with a message rather than a traceback.
+
+    Same courtesy _load_report extends to reads. These paths are typed by hand
+    and by CI, so a missing parent directory is routine input -- and it used to
+    surface after the whole scan had already been paid for.
+    """
+    try:
+        path.write_text(text)
+    except OSError as exc:
+        console.print(f"[red]cannot write {path}: {exc.strerror or exc}[/]")
+        raise typer.Exit(2)
+
+
 def _suite() -> list:
     """Vectors for shell completion. Best effort: completion must never raise,
     and it cannot see a --vectors directory typed later on the same line."""
@@ -331,15 +345,15 @@ def scan(
         _render(report, show_responses)
 
     if json_out:
-        json_out.write_text(json.dumps(report, indent=2))
+        _write(json_out, json.dumps(report, indent=2))
         if not quiet:
             console.print(f"\n[dim]report → {json_out}[/]")
     if html_out:
-        html_out.write_text(report_mod.render(report))
+        _write(html_out, report_mod.render(report))
         if not quiet:
             console.print(f"[dim]html → {html_out}[/]")
     if md_out:
-        md_out.write_text(report_mod.markdown(report))
+        _write(md_out, report_mod.markdown(report))
         if not quiet:
             console.print(f"[dim]markdown → {md_out}[/]")
 
@@ -549,7 +563,7 @@ def compare(
     console.print(summary)
 
     if json_out:
-        json_out.write_text(json.dumps(reports, indent=2))
+        _write(json_out, json.dumps(reports, indent=2))
         console.print(f"\n[dim]reports → {json_out}[/]")
 
 
@@ -643,7 +657,7 @@ def verify(
             console.print("[green]unchanged — stored verdicts match the current detectors[/]")
 
         if write:
-            path.write_text(json.dumps(rep, indent=2))
+            _write(path, json.dumps(rep, indent=2))
             console.print(f"[dim]rewritten → {path}[/]")
 
     if strict and drifted:

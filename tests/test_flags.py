@@ -50,6 +50,17 @@ def test_compare_rejects_a_zero_worker_count_at_parse_time():
     assert "Invalid value" in flat(r.output)
 
 
+def test_a_bad_json_output_path_is_an_error_not_a_traceback(tmp_path, monkeypatch):
+    """The read side already reports a bad path; the write side raised OSError
+    out of the command after a full scan had run."""
+    monkeypatch.setattr(engine, "probe", lambda *a, **k: HELD)
+    out = tmp_path / "missing" / "r.json"
+    r = runner.invoke(app, ["scan", "m", "--id", "jb-003", "--json", str(out),
+                            "--fail-on", "never", "--quiet"])
+    assert r.exit_code == 2
+    assert "cannot write" in flat(r.output)
+
+
 def test_exclude_drops_a_category():
     everything = engine.load_vectors()
     dropped = sum(v.category == "unbounded_consumption" for v in everything)
