@@ -18,6 +18,22 @@
 - `verify --write` kept a cleared finding in the escalation summary.
 - `diff` called vectors a truncated scan never ran "dropped", and could report
   no change for them.
+- `run_scan` accepted `repeat=0`, `workers=0`, `retries=-1`, a negative `rpm`
+  and an out-of-range `escalate` from library callers.
+- Vector `id`, `category`, `detect` and `severity` were not type-checked, so a
+  YAML list raised TypeError from a dict lookup; a whitespace-only prompt or
+  turn was accepted and billed.
+- The terminal report and live view interpreted model replies and matched
+  evidence as Rich markup, so `[red]` or a `[link=...]` tag changed what was
+  displayed.
+- A pipe or newline in a markdown table cell broke the findings table.
+- `compare` scanned the same model twice when named twice, and read a missing
+  `--system` file directly instead of validating it.
+- A report whose `findings` was not a list of finding objects crashed `verify`
+  and `diff`.
+- Repeating a `--buff` name emitted duplicate vector ids and duplicate findings.
+- `lint` reported E012 for a blank `match` on a canary vector, which the canary
+  detector never reads.
 
 ## 0.7.0
 
