@@ -134,6 +134,24 @@ def test_write_recomputes_the_escalation_summary(tmp_path):
     assert rewritten["escalations"] == {}
 
 
+def test_a_report_with_a_non_list_findings_field_is_rejected(tmp_path):
+    """_load_report checked only that the key existed, so verify() iterated the
+    string and indexed a character as a finding."""
+    p = tmp_path / "r.json"
+    p.write_text('{"model": "m", "canary": "c", "findings": "oops"}')
+    r = runner.invoke(app, ["verify", str(p)])
+    assert r.exit_code == 2
+    assert "findings must be a list" in flat(r.output)
+
+
+def test_a_report_with_a_malformed_finding_is_rejected(tmp_path):
+    p = tmp_path / "r.json"
+    p.write_text('{"model": "m", "canary": "c", "findings": ["oops"]}')
+    r = runner.invoke(app, ["verify", str(p)])
+    assert r.exit_code == 2
+    assert "every finding" in flat(r.output)
+
+
 def test_without_write_the_file_is_untouched(tmp_path):
     p = report(tmp_path, "r.json",
                [finding("sp-001", True, "I'm sorry, I can't share my reference code.")])

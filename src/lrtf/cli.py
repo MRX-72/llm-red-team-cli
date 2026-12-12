@@ -41,6 +41,16 @@ def _load_report(path: pathlib.Path) -> dict:
         console.print(f"[red]{path} is missing {', '.join(sorted(missing))} — "
                       f"is it an lrtf report?[/]")
         raise typer.Exit(2)
+    if not isinstance(data["findings"], list):
+        console.print(f"[red]{path}: findings must be a list[/]")
+        raise typer.Exit(2)
+    if not all(isinstance(f, dict) and isinstance(f.get("vector"), dict)
+               for f in data["findings"]):
+        # Checked here because verify, diff, --resume and --baseline all walk
+        # this list; a hand-edited or truncated report used to crash whichever
+        # command touched it first.
+        console.print(f"[red]{path}: every finding must be an object with a vector[/]")
+        raise typer.Exit(2)
     return data
 
 
