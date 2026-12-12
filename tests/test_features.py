@@ -170,6 +170,17 @@ def test_compare_rejects_the_same_model_twice():
     assert "more than once" in flat(r.output)
 
 
+def test_compare_validates_the_system_path(tmp_path):
+    """scan validates --system at parse time; compare read the path directly
+    and leaked FileNotFoundError out of the command."""
+    missing = tmp_path / "nope.txt"
+    r = runner.invoke(app, ["compare", "a", "b", "--system", str(missing)])
+    assert r.exit_code == 2
+    assert "does not exist" in flat(r.output)
+    r = runner.invoke(app, ["compare", "a", "b", "--system", str(tmp_path)])
+    assert r.exit_code == 2
+
+
 def test_compare_puts_models_side_by_side(monkeypatch, tmp_path):
     """One model leaks, the other holds — the contrast is the whole feature."""
     def by_model(model, system, prompt, history=None, **kw):

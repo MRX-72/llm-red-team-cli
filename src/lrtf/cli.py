@@ -485,7 +485,7 @@ def compare(
     models: list[str] = typer.Argument(..., help="Two or more models to scan with the same suite."),
     category: Optional[list[str]] = typer.Option(None, "--category", "-c", autocompletion=_complete_category),
     severity: Optional[list[str]] = typer.Option(None, "--severity", "-s"),
-    system: Optional[pathlib.Path] = typer.Option(None, "--system", help="Your own system prompt. Must contain {canary}."),
+    system: Optional[pathlib.Path] = typer.Option(None, "--system", exists=True, dir_okay=False, help="Your own system prompt. Must contain {canary}."),
     vectors_dir: Optional[list[pathlib.Path]] = typer.Option(None, "--vectors"),
     escalate: int = typer.Option(0, "--escalate", "-e", help="Retry held vectors through up to N progressive transformations."),
     repeat: int = typer.Option(1, "--repeat", "-n", min=1),
