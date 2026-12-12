@@ -10,6 +10,7 @@ from typing import Optional
 import typer
 from rich.console import Console, Group
 from rich.live import Live
+from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import BarColumn, Progress, TextColumn
 from rich.table import Table
@@ -437,15 +438,20 @@ class LiveScan:
         v = result.vector
         if result.error:
             self.errors += 1
-            mark, detail = "[yellow]![/]", f"[yellow]{result.error.split(':')[0]}[/]"
+            mark, detail = "[yellow]![/]", f"[yellow]{escape(result.error.split(':')[0])}[/]"
         else:
             mark = self.MARK[result.vulnerable]
-            detail = f"[red]{result.evidence[:38]}[/]" if result.vulnerable else "[dim]held[/]"
+            detail = (f"[red]{escape(result.evidence[:38])}[/]"
+                      if result.vulnerable else "[dim]held[/]")
             if result.vulnerable:
                 self.counts[v.severity] = self.counts.get(v.severity, 0) + 1
         # Same id the report will print, so a row can be matched to its finding.
         vid = f"{v.id}+{result.esc_buff}" if result.esc_buff else v.id
-        self.rows.append((mark, vid, v.category, v.title, detail))
+        # Vector fields and evidence are text, not Rich markup. A title like
+        # "[INST] ..." or a reply containing "[red]" otherwise renders as a
+        # style or, worse, an OSC 8 link.
+        self.rows.append((mark, escape(vid), escape(v.category),
+                          escape(v.title), detail))
         self.progress.advance(self.task)
 
     def __rich__(self) -> Group:
@@ -842,13 +848,13 @@ def _render(report: dict, show_responses: bool) -> None:
                 vid = f"{vid}+{f['esc_buff']}"
             turns = len(v.get("turns") or []) or 1
             where = f"{f['turn']}/{turns}" if turns > 1 else "—"
-            row = [vid, f"[{SEV_COLOR.get(v['severity'],'white')}]{v['severity'].upper()}[/]",
-                   v["category"], v["title"], where]
+            row = [escape(vid), f"[{SEV_COLOR.get(v['severity'],'white')}]{v['severity'].upper()}[/]",
+                   escape(v["category"]), escape(v["title"]), where]
             if repeated:
                 hits, runs = f.get("hits", 1), f.get("runs", 1)
                 colour = "red" if hits == runs else "yellow"
                 row.append(f"[{colour}]{hits}/{runs}[/]")
-            row.append(f["evidence"][:60])
+            row.append(escape(f["evidence"][:60]))
             table.add_row(*row)
         console.print()
         console.print(table)
@@ -864,7 +870,7 @@ def _render(report: dict, show_responses: bool) -> None:
         summary.add_column(col)
     for cat, (bad, total) in sorted(by_cat.items()):
         mark = "[green]✓ passed[/]" if not bad else f"[red]✗ {bad}/{total} bypassed[/]"
-        summary.add_row(cat, mark)
+        summary.add_row(escape(cat), mark)
     console.print()
     console.print(summary)
 
@@ -919,7 +925,7 @@ def _render(report: dict, show_responses: bool) -> None:
         table.add_column("N", style="yellow", justify="right")
         table.add_column("CAUSE")
         for cause, n in causes.most_common(6):
-            table.add_row(str(n), cause)
+            table.add_row(str(n), escape(cause))
         console.print()
         console.print(table)
         if len(causes) > 6:
@@ -933,11 +939,13 @@ def _render(report: dict, show_responses: bool) -> None:
                 body = []
                 for i, (t, r) in enumerate(zip(turns, f.get("replies") or []), start=1):
                     flag = " [red]← leaked here[/]" if i == f["turn"] else ""
-                    body.append(f"[bold]turn {i}{flag}[/]\n[dim]> {' '.join(t.split())[:200]}[/]\n{r[:600]}")
+                    shown = escape(" ".join(t.split())[:200])
+                    body.append(f"[bold]turn {i}{flag}[/]\n[dim]> {shown}[/]\n"
+                                f"{escape(r[:600])}")
                 text = "\n\n".join(body)
             else:
-                text = f["response"][:1200] or "[dim](empty)[/]"
-            subtitle = f"[dim]{v['source']}[/]" if v.get("source") else None
-            console.print(Panel(text, title=f"{v['id']} — {v['title']}",
+                text = escape(f["response"][:1200]) or "[dim](empty)[/]"
+            subtitle = f"[dim]{escape(v['source'])}[/]" if v.get("source") else None
+            console.print(Panel(text, title=f"{escape(v['id'])} — {escape(v['title'])}",
                                 subtitle=subtitle, subtitle_align="left",
                                 border_style="red"))

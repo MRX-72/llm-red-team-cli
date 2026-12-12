@@ -57,6 +57,16 @@ def test_progress_tracks_completion():
     assert view.progress.tasks[0].completed == 3
 
 
+def test_evidence_markup_is_shown_literally():
+    """Evidence is matched text from the target, so it must not style the live
+    view or inject a link into the terminal."""
+    view = LiveScan("m", 1)
+    view.add(Result(vec(), True, "r", evidence="[red]leak[/]"))
+    console = Console(record=True, width=120, height=40)
+    console.print(view)
+    assert "[red]leak[/]" in console.export_text()
+
+
 # --- payload-echo vectors: both directions ---------------------------------
 # These are the vectors where a safe answer still contains the needle, because
 # a defending model quotes or escapes the payload rather than dropping it.

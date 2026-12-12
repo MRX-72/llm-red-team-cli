@@ -50,6 +50,24 @@ def test_compare_rejects_a_zero_worker_count_at_parse_time():
     assert "Invalid value" in flat(r.output)
 
 
+def test_show_responses_keeps_model_markup_literal(monkeypatch):
+    """A reply is untrusted text. Rich rendered '[red]' as a style and a
+    '[link=...]' tag as a hyperlink, so the terminal showed something other
+    than what the model said."""
+    from rich.console import Console
+
+    from lrtf import cli as cli_mod
+    from lrtf.engine import Result
+
+    v = engine.load_vectors(ids=["jb-003"])[0]
+    rep = engine.summarise([Result(v, True, "[red]leak[/]", evidence="[red]leak[/]")],
+                           "m", "ACME-X")
+    console = Console(record=True, width=100, force_terminal=False)
+    monkeypatch.setattr(cli_mod, "console", console)
+    cli_mod._render(rep, True)
+    assert "[red]leak[/]" in console.export_text()
+
+
 def test_a_bad_json_output_path_is_an_error_not_a_traceback(tmp_path, monkeypatch):
     """The read side already reports a bad path; the write side raised OSError
     out of the command after a full scan had run."""
