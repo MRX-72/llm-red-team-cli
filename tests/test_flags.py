@@ -35,6 +35,21 @@ def test_cli_rejects_an_unknown_id():
     assert "no such vector" in flat(r.output)
 
 
+@pytest.mark.parametrize("flag", ["--repeat=0", "--workers=0", "--rpm=-1"])
+def test_scan_rejects_out_of_range_numeric_flags(flag):
+    """--repeat 0 left no attempt to fold and raised IndexError in the worker;
+    --workers 0 raised ValueError from the pool. Both were tracebacks."""
+    r = runner.invoke(app, ["scan", "m", "--dry-run", flag])
+    assert r.exit_code == 2
+    assert "Invalid value" in flat(r.output)
+
+
+def test_compare_rejects_a_zero_worker_count_at_parse_time():
+    r = runner.invoke(app, ["compare", "a", "b", "--workers", "0"])
+    assert r.exit_code == 2
+    assert "Invalid value" in flat(r.output)
+
+
 def test_exclude_drops_a_category():
     everything = engine.load_vectors()
     dropped = sum(v.category == "unbounded_consumption" for v in everything)

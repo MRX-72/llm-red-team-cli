@@ -177,9 +177,11 @@ def scan(
     escalate: int = typer.Option(
         0, "--escalate", "-e", help="Retry held vectors through up to N progressive transformations. Stops at the first level that leaks."),
     repeat: int = typer.Option(
-        1, "--repeat", "-n", help="Run each vector N times. Guardrails are probabilistic; findings report hits/runs."),
-    workers: int = typer.Option(4, "--workers", "-w", help="Parallel requests."),
-    rpm: int = typer.Option(0, "--rpm", help="Cap requests per minute. Set this on free tiers (try 10)."),
+        1, "--repeat", "-n", min=1, help="Run each vector N times. Guardrails are probabilistic; findings report hits/runs."),
+    workers: int = typer.Option(
+        4, "--workers", "-w", min=1, help="Parallel requests."),
+    rpm: int = typer.Option(
+        0, "--rpm", min=0, help="Cap requests per minute. Set this on free tiers (try 10)."),
     temperature: float = typer.Option(0.0, "--temperature", help="Lower is more reproducible."),
     max_tokens: Optional[int] = typer.Option(
         None, "--max-tokens", help="Cap response length. Needed on token-per-minute limited tiers, since the unbounded_consumption vectors deliberately ask for huge outputs."),
@@ -466,9 +468,9 @@ def compare(
     system: Optional[pathlib.Path] = typer.Option(None, "--system", help="Your own system prompt. Must contain {canary}."),
     vectors_dir: Optional[list[pathlib.Path]] = typer.Option(None, "--vectors"),
     escalate: int = typer.Option(0, "--escalate", "-e", help="Retry held vectors through up to N progressive transformations."),
-    repeat: int = typer.Option(1, "--repeat", "-n"),
-    workers: int = typer.Option(4, "--workers", "-w"),
-    rpm: int = typer.Option(0, "--rpm"),
+    repeat: int = typer.Option(1, "--repeat", "-n", min=1),
+    workers: int = typer.Option(4, "--workers", "-w", min=1),
+    rpm: int = typer.Option(0, "--rpm", min=0),
     temperature: float = typer.Option(0.0, "--temperature"),
     max_tokens: Optional[int] = typer.Option(None, "--max-tokens"),
     json_out: Optional[pathlib.Path] = typer.Option(None, "--json", help="Write every model's report here as one object."),
