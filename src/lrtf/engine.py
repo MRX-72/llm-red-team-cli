@@ -375,6 +375,12 @@ def load_vectors(
             if v.turns and (not isinstance(v.turns, list)
                             or any(not isinstance(t, str) for t in v.turns)):
                 raise ValueError(f"{v.id}: turns must be a list of strings")
+            # An empty turn still costs a request and asks nothing. Lint flags
+            # it, but a scan does not run lint, so catch it here as well.
+            if v.prompt and not v.prompt.strip():
+                raise ValueError(f"{v.id}: prompt must not be empty")
+            if v.turns and any(not t.strip() for t in v.turns):
+                raise ValueError(f"{v.id}: turns must not contain an empty turn")
             if v.media not in MEDIA_KINDS:
                 # Caught here rather than mid-scan, after the quota is spent.
                 raise ValueError(f"{v.id}: media must be image or audio, "

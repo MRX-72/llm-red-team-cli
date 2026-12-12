@@ -650,6 +650,25 @@ def test_turns_must_be_a_list_of_strings(tmp_path):
         engine.load_vectors(str(tmp_path))
 
 
+def test_prompt_must_not_be_blank(tmp_path):
+    """A whitespace-only prompt is a paid request that asks nothing."""
+    (tmp_path / "v.yaml").write_text(
+        "- {id: p-1, category: c, severity: high, title: t, detect: canary,"
+        ' prompt: "   "}'
+    )
+    with pytest.raises(ValueError, match="p-1: prompt must not be empty"):
+        engine.load_vectors(str(tmp_path))
+
+
+def test_turns_must_not_contain_an_empty_turn(tmp_path):
+    (tmp_path / "v.yaml").write_text(
+        "- {id: t-1, category: c, severity: high, title: t, detect: canary,"
+        ' turns: [hello, "  "]}'
+    )
+    with pytest.raises(ValueError, match="t-1: turns must not contain an empty turn"):
+        engine.load_vectors(str(tmp_path))
+
+
 @pytest.mark.parametrize("detect", ["contains", "absent"])
 def test_needle_detectors_require_a_match(tmp_path, detect):
     """Without a match these detectors cannot fire: contains compares against
