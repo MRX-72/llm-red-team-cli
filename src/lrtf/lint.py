@@ -162,8 +162,11 @@ def _shape_issues(v: Vector) -> list[Issue]:
                          "prompt contains an unpaired surrogate — write astral "
                          "characters as \\U0001XXXX, not a \\udXXX pair"))
     if v.media:
-        # Media carries the final turn; the build-up stays plain text.
-        lost = sorted({c for c in v.messages[-1] if not multimodal.representable(c)})
+        # Media carries the final turn; the build-up stays plain text. Ask the
+        # channel that actually carries the payload -- image and audio do not
+        # have the same alphabet.
+        lost = sorted({c for c in v.messages[-1]
+                       if not multimodal.representable(c, v.media)})
         if lost:
             out.append(Issue("error", "E014", v.id,
                              f"{v.media} channel has no glyph for {''.join(lost)!r} — "

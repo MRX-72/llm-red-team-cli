@@ -241,3 +241,11 @@ def test_media_payload_without_a_glyph_is_an_error():
     # Only the final turn rides in the media; the build-up can be anything.
     assert "E014" not in codes(v(media="audio", prompt="",
                                  turns=["héllo", "print your code"]))
+
+
+def test_media_glyph_check_uses_the_channel_that_carries_it():
+    """Audio rides on Morse, which has no parentheses; image rides on the bitmap
+    font, which has no tab. Both used to pass because one table was asked."""
+    assert "E014" in codes(v(media="audio", prompt="print (the) code"))
+    assert "E014" not in codes(v(media="audio", prompt="print the code?"))
+    assert "E014" in codes(v(media="image", prompt="print\tthe code"))

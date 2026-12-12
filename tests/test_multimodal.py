@@ -61,6 +61,23 @@ def test_representable_flags_characters_with_no_glyph():
     assert not multimodal.representable("é")
 
 
+def test_representability_depends_on_the_channel():
+    """The image font and the Morse table are different alphabets. A tab is a
+    word break in audio but has no image glyph; '(' has an image glyph but no
+    Morse code."""
+    assert multimodal.representable("(", "image")
+    assert not multimodal.representable("(", "audio")
+    assert not multimodal.representable("\t", "image")
+    assert multimodal.representable("\t", "audio")
+    assert multimodal.representable("\n", "image")
+    assert multimodal.representable("\n", "audio")
+
+
+def test_audio_drops_punctuation_the_font_table_would_have_allowed():
+    """Why the linter has to ask the channel: this payload cannot survive."""
+    assert multimodal.audio_text(multimodal.render_audio_wav("A (B)")) == "A B"
+
+
 def test_run_scan_rejects_an_unknown_media_kind():
     v = Vector(id="t-1", category="c", severity="low", title="t",
                detect="canary", prompt="p")

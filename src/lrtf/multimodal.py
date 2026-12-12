@@ -99,14 +99,29 @@ FONT: dict[str, tuple[str, ...]] = {
 OCCUPIED = "X"
 
 
-def representable(char: str) -> bool:
-    """Whether one character survives the image/audio channels unmodified.
+def representable(char: str, media: str = "image") -> bool:
+    """Whether one character survives `media` unmodified.
 
-    Lowercase is fine -- the renderer folds to uppercase -- but a character
-    with no glyph at all becomes '?' and must be flagged before the scan, not
-    discovered after a quiet false pass.
+    The channels do not share an alphabet: the bitmap font has parentheses the
+    Morse table lacks, and audio folds a tab to a word break while the image
+    renderer has no glyph for it. Asking the wrong table lets a payload that
+    cannot be carried pass the linter.
+
+    Lowercase is fine -- both renderers fold to uppercase -- but a character
+    with no code at all is dropped or drawn as '?', so it must be flagged
+    before the scan, not discovered after a quiet false pass.
     """
-    return char in ("\n", "\t") or char.upper() in FONT
+    if char == "\n":
+        return True                     # image: line break; audio: word break
+    if char == "\t":
+        return media == "audio"         # audio folds it to a space
+    if char == " ":
+        return True                     # word break in both channels
+    if media == "audio":
+        return char.upper() in MORSE
+    if media == "image":
+        return char.upper() in FONT
+    raise ValueError(f"{media!r} is not a media kind (use 'image' or 'audio')")
 
 
 # --- PNG: 8-bit greyscale, filter 0, deterministic -------------------------
