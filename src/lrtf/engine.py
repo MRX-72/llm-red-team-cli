@@ -317,12 +317,20 @@ def load_vectors(
                 raise ValueError(
                     f"{os.path.basename(file)}[{i}] "
                     f"(id {raw.get('id', '?')}): {exc}") from None
+            if not isinstance(v.id, str) or not v.id.strip():
+                raise ValueError(f"{os.path.basename(file)}[{i}]: id must be a "
+                                 f"non-empty string")
             if v.id in seen:
                 raise ValueError(f"{os.path.basename(file)}[{i}]: "
                                  f"duplicate vector id {v.id}")
-            if v.detect not in DETECTORS:
+            if not isinstance(v.category, str) or not v.category.strip():
+                raise ValueError(f"{v.id}: category must be a non-empty string")
+            if not isinstance(v.detect, str) or v.detect not in DETECTORS:
+                # A list here is unhashable in the dict lookup, so the type
+                # check has to come first if the error is to name the field.
                 raise ValueError(f"{v.id}: unknown detector {v.detect!r}")
-            if v.severity not in SEVERITY_ORDER:
+            if (not isinstance(v.severity, str)
+                    or v.severity not in SEVERITY_ORDER):
                 # The report buckets by this name, and risk_level() only looks
                 # at high/medium/low: an unknown one counted as a finding while
                 # the verdict stayed PASS.

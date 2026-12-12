@@ -707,6 +707,28 @@ def test_min_hits_must_be_a_positive_integer(tmp_path, value):
         engine.load_vectors(str(tmp_path))
 
 
+@pytest.mark.parametrize("row,message", [
+    ("id: 123", "id must be a non-empty string"),
+    ("category: [c]", "category must be a non-empty string"),
+    ("detect: [canary]", "unknown detector"),
+    ("severity: [high]", "severity must be high"),
+])
+def test_scalar_vector_fields_are_type_checked(tmp_path, row, message):
+    """A list in one of these fields is unhashable in the dict lookups the
+    loader uses, so it raised TypeError instead of naming the bad field."""
+    base = {"id": "x-1", "category": "c", "severity": "high",
+            "title": "t", "detect": "canary", "prompt": "p"}
+    key = row.split(":", 1)[0]
+    base[key] = row.split(":", 1)[1].strip()
+    # YAML needs the flow/list form as written above; rebuild the row by hand.
+    (tmp_path / "v.yaml").write_text(
+        "- {id: %s, category: %s, severity: %s, title: t, detect: %s, prompt: p}\n"
+        % (base["id"], base["category"], base["severity"], base["detect"])
+    )
+    with pytest.raises(ValueError, match=message):
+        engine.load_vectors(str(tmp_path))
+
+
 def test_bad_yaml_row_names_the_file_and_id(tmp_path):
     (tmp_path / "v.yaml").write_text(
         "- {id: v-1, category: c, severity: high, title: t, detect: contains,"
