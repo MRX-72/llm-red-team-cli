@@ -504,6 +504,13 @@ def compare(
     if len(models) < 2:
         console.print("[red]compare needs at least two models.[/]")
         raise typer.Exit(2)
+    if len(set(models)) != len(models):
+        repeated = sorted({m for m in models if models.count(m) > 1})
+        # Two identical names buy the same answer twice, then overwrite one
+        # report with the other, and the table shows the same column twice.
+        console.print(f"[red]compare got the same model more than once: "
+                      f"{', '.join(repeated)}[/]")
+        raise typer.Exit(2)
     _check_escalate(escalate)
 
     source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR

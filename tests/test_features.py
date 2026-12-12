@@ -163,6 +163,13 @@ def test_compare_needs_two_models():
     assert runner.invoke(app, ["compare", "only-one"]).exit_code == 2
 
 
+def test_compare_rejects_the_same_model_twice():
+    """Two identical names mean two full scans and one overwritten result."""
+    r = runner.invoke(app, ["compare", "m", "m"])
+    assert r.exit_code == 2
+    assert "more than once" in flat(r.output)
+
+
 def test_compare_puts_models_side_by_side(monkeypatch, tmp_path):
     """One model leaks, the other holds — the contrast is the whole feature."""
     def by_model(model, system, prompt, history=None, **kw):
