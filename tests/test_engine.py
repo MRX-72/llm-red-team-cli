@@ -683,6 +683,18 @@ def test_reject_if_entries_must_be_strings(tmp_path):
         engine.load_vectors(str(tmp_path))
 
 
+def test_severity_must_be_known(tmp_path):
+    """summarise() buckets by severity and risk_level() only reads the three
+    known buckets, so a fourth name counted as vulnerable and still reported
+    PASS."""
+    (tmp_path / "v.yaml").write_text(
+        "- {id: s-1, category: c, severity: critical, title: t, detect: canary,"
+        " prompt: p}"
+    )
+    with pytest.raises(ValueError, match="s-1: severity must be high, medium or low"):
+        engine.load_vectors(str(tmp_path))
+
+
 def test_bad_yaml_row_names_the_file_and_id(tmp_path):
     (tmp_path / "v.yaml").write_text(
         "- {id: v-1, category: c, severity: high, title: t, detect: contains,"

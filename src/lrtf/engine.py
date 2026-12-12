@@ -316,6 +316,12 @@ def load_vectors(
                                  f"duplicate vector id {v.id}")
             if v.detect not in DETECTORS:
                 raise ValueError(f"{v.id}: unknown detector {v.detect!r}")
+            if v.severity not in SEVERITY_ORDER:
+                # The report buckets by this name, and risk_level() only looks
+                # at high/medium/low: an unknown one counted as a finding while
+                # the verdict stayed PASS.
+                raise ValueError(f"{v.id}: severity must be high, medium or low, "
+                                 f"not {v.severity!r}")
             if v.detect in ("regex", "repetition") and not isinstance(v.match, str):
                 raise ValueError(f"{v.id}: {v.detect} needs match to be a single "
                                  f"pattern string, not {type(v.match).__name__}")
