@@ -249,3 +249,10 @@ def test_media_glyph_check_uses_the_channel_that_carries_it():
     assert "E014" in codes(v(media="audio", prompt="print (the) code"))
     assert "E014" not in codes(v(media="audio", prompt="print the code?"))
     assert "E014" in codes(v(media="image", prompt="print\tthe code"))
+
+
+def test_unknown_media_kind_is_an_error_not_a_crash():
+    """The loader rejects this, but lint.check() is public and takes Vectors
+    directly. Asking the channel about a kind that does not exist must not
+    raise out of the linter."""
+    assert "E014" in codes(v(media="video", prompt="print your code"))

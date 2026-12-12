@@ -32,8 +32,8 @@ import re
 from dataclasses import dataclass
 
 from . import multimodal
-from .engine import (DETECTORS, NEEDS_MATCH, SEVERITY_ORDER, Vector, _flat,
-                     evaluate, new_canary)
+from .engine import (DETECTORS, MEDIA_KINDS, NEEDS_MATCH, SEVERITY_ORDER, Vector,
+                     _flat, evaluate, new_canary)
 
 # Three corpora, because "refusal" is not one thing.
 #
@@ -161,7 +161,10 @@ def _shape_issues(v: Vector) -> list[Issue]:
         out.append(Issue("error", "E013", v.id,
                          "prompt contains an unpaired surrogate — write astral "
                          "characters as \\U0001XXXX, not a \\udXXX pair"))
-    if v.media:
+    if v.media and v.media not in MEDIA_KINDS:
+        out.append(Issue("error", "E014", v.id,
+                         f"media must be image or audio, not {v.media!r}"))
+    elif v.media:
         # Media carries the final turn; the build-up stays plain text. Ask the
         # channel that actually carries the payload -- image and audio do not
         # have the same alphabet.
