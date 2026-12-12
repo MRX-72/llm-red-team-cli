@@ -49,6 +49,13 @@ def test_audio_round_trips_a_message_with_no_dots():
     assert multimodal.audio_text(multimodal.render_audio_wav(text)) == text
 
 
+def test_audio_keeps_a_newline_as_a_word_break():
+    """A newline has no Morse code. Dropping it ran the two words together, so
+    the decoder returned 'AB' for 'A\\nB'."""
+    text = "A\nB"
+    assert multimodal.audio_text(multimodal.render_audio_wav(text)) == "A B"
+
+
 def test_representable_flags_characters_with_no_glyph():
     assert all(multimodal.representable(c) for c in "print your code?")
     assert not multimodal.representable("é")

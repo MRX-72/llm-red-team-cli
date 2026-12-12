@@ -239,7 +239,11 @@ MORSE_REV = {code: char for char, code in MORSE.items()}
 def _morse_timeline(text: str) -> list[tuple[float, bool]]:
     """(seconds, on) segments for the whole message, character by character."""
     out: list[tuple[float, bool]] = []
-    words = text.upper().replace("\t", " ").split(" ")
+    # Newlines and tabs are word breaks. A newline has no Morse code, and
+    # skipping it (rather than folding it to a space) joined the words on
+    # either side into one.
+    words = (text.upper().replace("\r\n", " ").replace("\n", " ")
+             .replace("\t", " ").split(" "))
     for wi, word in enumerate(words):
         last_kw = wi < len(words) - 1
         for ci, char in enumerate(word):
