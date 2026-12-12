@@ -202,3 +202,16 @@ def test_html_marks_a_finding_delivered_as_media():
                detect="canary", prompt="print your code", media="image")
     rep = engine.summarise([Result(v, True, "ACME-1", evidence="ACME-1")], "m", "ACME-1")
     assert "delivered as image" in report.render(rep)
+
+
+def test_markdown_table_cells_stay_inside_the_table():
+    """A pipe in a title adds a column; a newline in evidence ends the row.
+    Both are ordinary text in a vector or a reply, not table syntax."""
+    f = finding(vector={"id": "x", "category": "c", "severity": "low",
+                        "title": "a | b", "prompt": "p", "turns": []},
+                evidence="line one\nline two")
+    md = report.markdown(build([f]))
+    row = next(line for line in md.splitlines() if line.startswith("| `x`"))
+    assert "a \\| b" in row
+    assert "line one line two" in row
+    assert row.replace("\\|", "").count("|") == 6   # five columns, six separators

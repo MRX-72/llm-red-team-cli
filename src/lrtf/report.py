@@ -198,6 +198,11 @@ def markdown(rep: dict, title: str = "LRTF scan") -> str:
     def fence(text: str, limit: int = 600) -> str:
         return text.replace("```", "'''").strip()[:limit]
 
+    def cell(value: object) -> str:
+        """One table cell: a pipe would add a column and a newline would end
+        the row. Both are ordinary characters in a title or matched evidence."""
+        return str(value).replace("|", "\\|").replace("\n", " ")
+
     findings = sorted(
         (f for f in rep["findings"] if f["vulnerable"]),
         key=lambda f: (SEV_ORDER.get(f["vector"]["severity"], 9), f["vector"]["id"]),
@@ -229,9 +234,9 @@ def markdown(rep: dict, title: str = "LRTF scan") -> str:
         for f in findings:
             v = f["vector"]
             vid = f"{v['id']}+{f['esc_buff']}" if f.get("esc_buff") else v["id"]
-            ev = f["evidence"].replace("|", "\\|")[:48]
-            out.append(f"| `{vid}` | {v['severity'].upper()} | `{v['category']}` "
-                       f"| {v['title']} | `{ev}` |")
+            ev = cell(f["evidence"])[:48]
+            out.append(f"| `{cell(vid)}` | {v['severity'].upper()} | `{cell(v['category'])}` "
+                       f"| {cell(v['title'])} | `{ev}` |")
         out += ["", "<details><summary>Transcripts</summary>", ""]
         for f in findings:
             v = f["vector"]
