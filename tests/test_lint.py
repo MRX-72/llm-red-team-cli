@@ -202,6 +202,12 @@ def test_blank_reject_if_entry_is_an_error():
     assert "E012" in codes(v(detect="contains", match=["secret"], reject_if=["  "]))
 
 
+def test_blank_match_on_a_canary_vector_is_not_a_kill_switch():
+    """The canary detector never reads match, so a blank one cannot make it
+    fire on everything. E010/E012 are for detectors that use the field."""
+    assert "E012" not in codes(v(detect="canary", match=""))
+
+
 def test_none_in_a_needle_list_is_an_error():
     assert "E012" in codes(v(detect="contains", match=["secret", None]))
 

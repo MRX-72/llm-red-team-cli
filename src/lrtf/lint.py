@@ -129,7 +129,11 @@ def _needle_issues(v: Vector) -> list[Issue]:
     out = []
     for field in ("match", "reject_if"):
         raw = getattr(v, field)
-        if raw is None or (field == "match" and v.detect in ("regex", "repetition")):
+        # `match` is a needle list only for contains and absent. Regex and
+        # repetition patterns are checked by E001, and canary ignores match,
+        # so a blank one there is not a silent kill switch.
+        if raw is None or (field == "match"
+                           and v.detect not in ("contains", "absent")):
             continue
         for n in (raw if isinstance(raw, list) else [raw]):
             if not isinstance(n, str) or not _flat(n):
