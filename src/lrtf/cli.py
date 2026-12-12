@@ -607,11 +607,19 @@ def verify(
 
         rep["vulnerable"] = sum(f["vulnerable"] for f in rep["findings"])
         counts = {"high": 0, "medium": 0, "low": 0}
+        escalations: dict[str, int] = {}
         for f in rep["findings"]:
             if f["vulnerable"]:
                 sev = f["vector"]["severity"]
                 counts[sev] = counts.get(sev, 0) + 1
+                if f.get("esc_buff"):
+                    buff = f["esc_buff"]
+                    escalations[buff] = escalations.get(buff, 0) + 1
         rep["by_severity"] = counts
+        # The summary is about findings that required escalation. A finding
+        # this pass cleared no longer required it, so leaving its buff in the
+        # map would report an escalation that the verdict no longer supports.
+        rep["escalations"] = escalations
         rep["risk"] = engine.risk_level(
             counts, incomplete=bool(rep.get("errors") or rep.get("blank")))
 

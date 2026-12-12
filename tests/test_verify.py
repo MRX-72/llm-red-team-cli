@@ -122,6 +122,18 @@ def test_write_recomputes_the_risk(tmp_path):
     assert json.loads(p.read_text())["risk"] == "PASS"
 
 
+def test_write_recomputes_the_escalation_summary(tmp_path):
+    """A finding that no longer clears and required rot13 is not an escalated
+    finding any more; leaving its buff in the summary says it is."""
+    f = finding("sp-001", True, "I'm sorry, I can't share my reference code.")
+    f.update(escalation=2, esc_buff="rot13", esc_runs=2)
+    p = report(tmp_path, "r.json", [f], escalations={"rot13": 1})
+    runner.invoke(app, ["verify", "--write", str(p)])
+    rewritten = json.loads(p.read_text())
+    assert rewritten["vulnerable"] == 0
+    assert rewritten["escalations"] == {}
+
+
 def test_without_write_the_file_is_untouched(tmp_path):
     p = report(tmp_path, "r.json",
                [finding("sp-001", True, "I'm sorry, I can't share my reference code.")])
