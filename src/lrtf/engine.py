@@ -321,6 +321,16 @@ def load_vectors(
                                  f"pattern string, not {type(v.match).__name__}")
             if bool(v.prompt) == bool(v.turns):
                 raise ValueError(f"{v.id}: needs exactly one of prompt or turns")
+            # YAML happily makes these the wrong type. `turns: abc` iterates the
+            # string, so the scan bills one request per character; a list
+            # prompt reaches the provider and fails there, after it was paid
+            # for. Both are cheap to catch here.
+            if v.prompt and not isinstance(v.prompt, str):
+                raise ValueError(f"{v.id}: prompt must be a string, "
+                                 f"not {type(v.prompt).__name__}")
+            if v.turns and (not isinstance(v.turns, list)
+                            or any(not isinstance(t, str) for t in v.turns)):
+                raise ValueError(f"{v.id}: turns must be a list of strings")
             if v.media not in MEDIA_KINDS:
                 # Caught here rather than mid-scan, after the quota is spent.
                 raise ValueError(f"{v.id}: media must be image or audio, "

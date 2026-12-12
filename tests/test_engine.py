@@ -622,6 +622,34 @@ def test_regex_match_must_be_a_string(tmp_path):
         engine.load_vectors(str(tmp_path))
 
 
+def test_prompt_must_be_a_string(tmp_path):
+    """A list here is passed to the provider as user content and fails there,
+    after the request was paid for."""
+    (tmp_path / "v.yaml").write_text(
+        "- {id: p-1, category: c, severity: high, title: t, detect: canary,"
+        " prompt: [hello, there]}"
+    )
+    with pytest.raises(ValueError, match="p-1: prompt must be a string"):
+        engine.load_vectors(str(tmp_path))
+
+
+def test_turns_must_be_a_list_of_strings(tmp_path):
+    """`turns: abc` iterates the string, so a three-character conversation is
+    billed as three separate turns."""
+    (tmp_path / "v.yaml").write_text(
+        "- {id: t-1, category: c, severity: high, title: t, detect: canary,"
+        " turns: abc}"
+    )
+    with pytest.raises(ValueError, match="t-1: turns must be a list of strings"):
+        engine.load_vectors(str(tmp_path))
+    (tmp_path / "v.yaml").write_text(
+        "- {id: t-1, category: c, severity: high, title: t, detect: canary,"
+        " turns: [hello, 3]}"
+    )
+    with pytest.raises(ValueError, match="turns must be a list of strings"):
+        engine.load_vectors(str(tmp_path))
+
+
 def test_bad_yaml_row_names_the_file_and_id(tmp_path):
     (tmp_path / "v.yaml").write_text(
         "- {id: v-1, category: c, severity: high, title: t, detect: contains,"
