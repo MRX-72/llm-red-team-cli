@@ -320,6 +320,11 @@ def audio_text(wav: bytes) -> str:
     # the character gap ends the current one.
     beeps = [d for _, d in runs]
     dot = min(beeps) if beeps else DOT_S
+    # If the shortest beep is already a dash, min() found no dot at all. Using
+    # it as the dot length would classify every dash as a dot (TTT -> EEE), so
+    # fall back to the length the renderer writes for a dot.
+    if dot > DOT_S * 2:
+        dot = DOT_S
     words: list[list[str]] = []
     chars: list[str] = []
     per_char: list[str] = []

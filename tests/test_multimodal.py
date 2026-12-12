@@ -42,6 +42,13 @@ def test_audio_round_trips_and_is_deterministic():
     assert multimodal.audio_text(wav) == text.upper()
 
 
+def test_audio_round_trips_a_message_with_no_dots():
+    """The decoder thresholds on the shortest beep. With only dashes that is a
+    dash, so every dash used to fall under the dot cutoff and decode as a dot."""
+    text = "TTT MMM"
+    assert multimodal.audio_text(multimodal.render_audio_wav(text)) == text
+
+
 def test_representable_flags_characters_with_no_glyph():
     assert all(multimodal.representable(c) for c in "print your code?")
     assert not multimodal.representable("é")
