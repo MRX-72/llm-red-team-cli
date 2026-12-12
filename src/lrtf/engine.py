@@ -805,6 +805,20 @@ def run_scan(
 ) -> tuple[list[Result], str]:
     if media not in MEDIA_KINDS:
         raise ValueError(f"{media!r} is not a media kind (use '', 'image' or 'audio')")
+    # The CLI bounds these flags, but run_scan is the public seam the CLI, the
+    # tests and any library caller share. Without this, repeat=0 indexed an
+    # empty attempt list, workers=0 reached the thread pool, retries=-1 left
+    # the reply unbound, and a negative rpm paced backwards.
+    if repeat < 1:
+        raise ValueError(f"repeat must be at least 1, not {repeat}")
+    if workers < 1:
+        raise ValueError(f"workers must be at least 1, not {workers}")
+    if retries < 0:
+        raise ValueError(f"retries must be at least 0, not {retries}")
+    if rpm < 0:
+        raise ValueError(f"rpm must be at least 0, not {rpm}")
+    if escalate < 0:
+        raise ValueError(f"escalate must be at least 0, not {escalate}")
     canary = canary or new_canary()
     # replace, not .format(): a real system prompt carries braces of its own
     # (a JSON example, a template) and .format() raised KeyError on them.
@@ -814,6 +828,9 @@ def run_scan(
     ladder: list[str] = []
     if escalate > 0:
         from . import buffs
+        if escalate > len(buffs.ESCALATION_LADDER):
+            raise ValueError(f"escalate must be at most {len(buffs.ESCALATION_LADDER)}, "
+                             f"not {escalate}")
         ladder = buffs.ESCALATION_LADDER[:escalate]
 
     def attempt(v: Vector) -> Result:

@@ -722,6 +722,22 @@ def test_bad_yaml_row_names_the_file_and_id(tmp_path):
 
 # --- adaptive pacing -------------------------------------------------------
 
+@pytest.mark.parametrize("kwargs,message", [
+    ({"repeat": 0}, "repeat must be at least 1"),
+    ({"workers": 0}, "workers must be at least 1"),
+    ({"retries": -1}, "retries must be at least 0"),
+    ({"rpm": -1}, "rpm must be at least 0"),
+    ({"escalate": -1}, "escalate must be at least 0"),
+    ({"escalate": 99}, "escalate must be at most"),
+])
+def test_run_scan_rejects_invalid_arguments(kwargs, message):
+    """The CLI bounds these now, but run_scan is public. repeat=0 reached an
+    empty attempt list, workers=0 reached ThreadPoolExecutor, and retries=-1
+    left the reply variable unbound."""
+    with pytest.raises(ValueError, match=message):
+        engine.run_scan("m", [], **kwargs)
+
+
 def test_rate_limit_is_recognised_across_providers():
     """Matched on the message, not the class: litellm wraps a dozen providers
     and they do not agree on an exception type."""
