@@ -212,6 +212,11 @@ def apply(vectors: list[Vector], names: list[str]) -> tuple[list[Vector], dict]:
         raise ValueError(f"unknown buff: {', '.join(unknown)}. "
                          f"Available: {', '.join(sorted(BUFFS))}")
 
+    # `--buff base64 --buff base64` emitted the same vector id twice. The
+    # report then carried duplicate findings and the live view showed two rows
+    # for one test.
+    names = list(dict.fromkeys(names))
+
     out: list[Vector] = []
     skipped = {"absent detector": 0, "payload the buff cannot carry": 0}
     for v in vectors:

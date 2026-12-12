@@ -25,6 +25,13 @@ def test_a_buff_multiplies_the_suite():
     assert len({v.id for v in out}) == len(out)      # ids stay unique
 
 
+def test_repeating_a_buff_does_not_duplicate_the_vector():
+    """Two identical names emitted two vectors with the same id, so the report
+    carried the same finding twice and the live view two rows for one test."""
+    out, _ = buffs.apply([one()], ["base64", "base64"])
+    assert [v.id for v in out] == ["t-1+base64"]
+
+
 def test_buffed_ids_name_their_transformation():
     out, _ = buffs.apply([one()], ["base64"])
     assert out[0].id == "t-1+base64"
