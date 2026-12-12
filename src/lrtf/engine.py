@@ -322,6 +322,13 @@ def load_vectors(
                 # the verdict stayed PASS.
                 raise ValueError(f"{v.id}: severity must be high, medium or low, "
                                  f"not {v.severity!r}")
+            if (not isinstance(v.min_hits, int) or isinstance(v.min_hits, bool)
+                    or v.min_hits < 1):
+                # A string here reaches `>=` in the detector and raises after
+                # the response was paid for; zero would make repetition fire on
+                # a reply with no repetitions.
+                raise ValueError(f"{v.id}: min_hits must be a positive integer, "
+                                 f"not {v.min_hits!r}")
             if v.detect in ("regex", "repetition") and not isinstance(v.match, str):
                 raise ValueError(f"{v.id}: {v.detect} needs match to be a single "
                                  f"pattern string, not {type(v.match).__name__}")

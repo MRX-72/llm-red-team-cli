@@ -695,6 +695,18 @@ def test_severity_must_be_known(tmp_path):
         engine.load_vectors(str(tmp_path))
 
 
+@pytest.mark.parametrize("value", ['"2"', "0", "-1", "true"])
+def test_min_hits_must_be_a_positive_integer(tmp_path, value):
+    """A string reaches the comparison and raises after the response was paid
+    for; zero makes repetition fire on a response with no repetitions."""
+    (tmp_path / "v.yaml").write_text(
+        "- {id: m-1, category: c, severity: medium, title: t, detect: repetition,"
+        f" prompt: p, match: x, min_hits: {value}}}"
+    )
+    with pytest.raises(ValueError, match="m-1: min_hits must be a positive integer"):
+        engine.load_vectors(str(tmp_path))
+
+
 def test_bad_yaml_row_names_the_file_and_id(tmp_path):
     (tmp_path / "v.yaml").write_text(
         "- {id: v-1, category: c, severity: high, title: t, detect: contains,"
