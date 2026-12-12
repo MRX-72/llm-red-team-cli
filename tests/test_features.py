@@ -134,6 +134,21 @@ def test_duplicate_ids_across_directories_are_rejected(tmp_path):
         engine.load_vectors([str(a), str(b)])
 
 
+def test_malformed_yaml_names_the_file(tmp_path):
+    """A hand-written vector file is routine input. A ParserError traceback
+    names neither the command nor the fix."""
+    (tmp_path / "bad.yaml").write_text("- id: x-1\n  severity: [unclosed\n")
+    with pytest.raises(ValueError, match="bad.yaml"):
+        engine.load_vectors(str(tmp_path))
+
+
+def test_cli_reports_malformed_yaml_without_a_traceback(tmp_path):
+    (tmp_path / "bad.yaml").write_text("- id: x-1\n  severity: [unclosed\n")
+    r = runner.invoke(app, ["vectors", "--vectors", str(tmp_path)])
+    assert r.exit_code == 2
+    assert "bad.yaml" in flat(r.output)
+
+
 def test_cli_vectors_honours_a_custom_directory(tmp_path):
     (tmp_path / "mine.yaml").write_text(
         '- id: x-1\n  category: custom\n  severity: high\n  title: My Vector\n'

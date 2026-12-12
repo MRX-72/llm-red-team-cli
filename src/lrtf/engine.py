@@ -265,8 +265,14 @@ def _parse(path: str, stamp: tuple) -> list:
     calls load_vectors -- so a test run paid it a hundred times over. The stamp
     is in the key so editing your own vectors mid-session still takes effect.
     """
-    with open(path) as fh:
-        return yaml.safe_load(fh) or []
+    try:
+        with open(path) as fh:
+            return yaml.safe_load(fh) or []
+    except yaml.YAMLError as exc:
+        # A hand-written vector file is routine input. A ParserError from deep
+        # inside PyYAML surfaces as a traceback and names no fix; the rest of
+        # the loader reports ValueError, which the CLI already formats.
+        raise ValueError(f"{os.path.basename(path)}: {exc}") from None
 
 
 def _rows(path: str) -> list:
