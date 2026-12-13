@@ -1076,6 +1076,7 @@ def run_scan(
     pacing: dict | None = None,
     escalate: int = 0,
     target: Target | None = None,
+    store_trace: bool = True,
     **kw,
 ) -> tuple[list[Result], str]:
     if media not in MEDIA_KINDS:
@@ -1140,11 +1141,12 @@ def run_scan(
         response = replies[-1] if replies else ""
         # A multi-turn attack can land on any turn, not only the last. Report the
         # first turn that leaks, since that is the one worth reading.
+        stored_trace = trace if store_trace else None
         evidence, turn = evaluate_trace(trace, v, canary)
         if evidence:
             return Result(v, True, response, evidence, replies=replies,
-                          turn=turn, trace=trace)
-        return Result(v, False, response, replies=replies, trace=trace)
+                          turn=turn, trace=stored_trace)
+        return Result(v, False, response, replies=replies, trace=stored_trace)
 
     def one(v: Vector) -> Result | None:
         """Run the vector `repeat` times and fold the attempts into one result.

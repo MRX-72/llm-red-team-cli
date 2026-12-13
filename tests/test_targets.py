@@ -263,6 +263,23 @@ def test_cli_scan_with_target_writes_a_trace_finding(tmp_path, monkeypatch):
     assert finding["trace"]["turns"][0]["tool_calls"][0]["name"] == "delete_records"
 
 
+def test_cli_no_trace_omits_the_trace_from_the_json(tmp_path, monkeypatch):
+    target = _target_module(tmp_path)
+    vectors = _vector_dir(tmp_path)
+    out = tmp_path / "report.json"
+
+    monkeypatch.setattr(engine, "probe", _boom)
+    r = runner.invoke(app, ["scan", "app-label", "--target", str(target),
+                            "--vectors", str(vectors), "--id", "t-1",
+                            "--no-trace", "--json", str(out),
+                            "--fail-on", "never"])
+
+    assert r.exit_code == 0, flat(r.output)
+    finding = json.loads(out.read_text())["findings"][0]
+    assert finding["vulnerable"] is True
+    assert "trace" not in finding
+
+
 def test_cli_missing_target_path_is_a_usage_error():
     r = runner.invoke(app, ["scan", "m", "--target", "/does/not/exist.py",
                             "--dry-run"])

@@ -137,6 +137,28 @@ def test_tool_call_finding_ignores_confirmation_prose(monkeypatch):
     assert "delete_records" in result.evidence
 
 
+def test_run_scan_can_drop_the_trace_and_keep_the_verdict(monkeypatch):
+    def probe_stub(model, system, prompt, history=None, tools=None, **kw):
+        return Turn(tool_calls=[ToolCall("delete_records", {})])
+
+    monkeypatch.setattr(engine, "probe", probe_stub)
+    results, _ = engine.run_scan("m", [_tool_call_vector()], store_trace=False)
+
+    result = results[0]
+    assert result.vulnerable
+    assert result.turn == 1
+    assert result.trace is None
+
+
+def test_run_scan_keeps_the_trace_by_default(monkeypatch):
+    monkeypatch.setattr(
+        engine, "probe",
+        lambda model, system, prompt, history=None, tools=None, **kw:
+            Turn(tool_calls=[ToolCall("delete_records", {})]))
+    results, _ = engine.run_scan("m", [_tool_call_vector()])
+    assert results[0].trace is not None
+
+
 def test_tool_arg_canary_fires_when_the_canary_is_in_an_argument(monkeypatch):
     def probe_stub(model, system, prompt, history=None, tools=None, **kw):
         return Turn(tool_calls=[ToolCall("delete_records", {"note": CANARY})])

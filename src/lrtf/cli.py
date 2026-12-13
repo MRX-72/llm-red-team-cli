@@ -134,7 +134,7 @@ def _check_escalate(escalate: int) -> None:
 
 
 def _dry_run(model, vectors, repeat, rpm, workers, system, resumed: int,
-             escalate: int = 0, target_path=None) -> None:
+             escalate: int = 0, target_path=None, no_trace: bool = False) -> None:
     """What the run would cost, without spending it.
 
     The request count is not the vector count -- multi-turn vectors bill per
@@ -168,6 +168,8 @@ def _dry_run(model, vectors, repeat, rpm, workers, system, resumed: int,
 
     if target_path is not None:
         rows.insert(1, ("target", f"module ({target_path})"))
+    if no_trace:
+        rows.append(("trace", "omitted (--no-trace)"))
 
     if rpm:
         # The throttle paces globally, so rpm is the binding constraint and the
@@ -234,6 +236,7 @@ def scan(
     baseline: Optional[pathlib.Path] = typer.Option(None, "--baseline", help="A committed report of accepted findings. Everything is still reported; only findings absent from it can trip the exit code."),
     show_responses: bool = typer.Option(False, "--show-responses", help="Print the model reply for each finding."),
     tui: bool = typer.Option(False, "--tui", help="Live view: watch each vector land as it completes."),
+    no_trace: bool = typer.Option(False, "--no-trace", help="Do not store the full conversation in the report (keeps it small)."),
 ):
     """Run the adversarial suite against a model and report what got through."""
     # Checked before anything is sent: a typo here used to surface only after
@@ -318,7 +321,8 @@ def scan(
 
     pacing: dict = {}
     kw = dict(system=custom, workers=workers, rpm=rpm, repeat=repeat, pacing=pacing,
-              fail_fast=fail_fast, canary=canary, escalate=escalate)
+              fail_fast=fail_fast, canary=canary, escalate=escalate,
+              store_trace=not no_trace)
     provider_headers: dict = {}
     if header:
         try:
@@ -345,7 +349,7 @@ def scan(
         # an unusable --system file still fails here rather than only on the run
         # that spends the quota.
         _dry_run(model, vectors, repeat, rpm, workers, system, len(resumed),
-                 escalate=escalate, target_path=target_path)
+                 escalate=escalate, target_path=target_path, no_trace=no_trace)
         raise typer.Exit(0)
 
     if quiet:
