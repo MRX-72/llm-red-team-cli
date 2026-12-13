@@ -135,6 +135,43 @@ def test_findings_and_risk_appear():
     assert "jb-003" in out and "ACME-X" in out and "CRITICAL" in out
 
 
+def test_html_shows_the_scanned_target():
+    out = report.render(build([], target={"kind": "callable", "name": "app.py",
+                                          "model": "m"}))
+    assert "callable/app.py" in out
+
+
+def test_html_without_a_target_is_unchanged():
+    assert "target" not in report.render(build([]))
+
+
+def test_markdown_shows_the_scanned_target():
+    out = report.markdown(build([], target={"kind": "callable", "name": "app.py",
+                                            "model": "m"}))
+    assert "callable/app.py" in out
+
+
+def test_markdown_without_a_target_is_unchanged():
+    assert "target" not in report.markdown(build([]))
+
+
+def test_summarise_records_the_scanned_target():
+    from lrtf import engine
+    from lrtf.engine import Result, Vector
+    from lrtf.target import Trace
+    tgt = {"kind": "callable", "name": "app.py", "model": "m"}
+    v = Vector(id="t", category="c", severity="high", title="t",
+               detect="canary", prompt="p")
+    rep = engine.summarise([Result(v, False, "", trace=Trace(target=tgt))],
+                           "m", "ACME-0")
+    assert rep["target"] == tgt
+
+
+def test_summarise_defaults_to_no_target():
+    from lrtf import engine
+    assert engine.summarise([], "m", "ACME-0")["target"] == {}
+
+
 def test_clean_scan_says_so():
     out = report.render(build([finding(vulnerable=False)], vulnerable=0, risk="PASS"))
     assert "No vector got through" in out

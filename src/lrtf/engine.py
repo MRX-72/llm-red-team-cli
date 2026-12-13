@@ -1272,6 +1272,11 @@ def summarise(results: list[Result], model: str, canary: str,
             counts[r.vector.severity] = counts.get(r.vector.severity, 0) + 1
             if r.esc_buff:
                 escalations[r.esc_buff] = escalations.get(r.esc_buff, 0) + 1
+    target: dict = {}
+    for r in results:
+        if r.trace is not None and r.trace.target:
+            target = dict(r.trace.target)
+            break
     errors = sum(bool(r.error) for r in results)
     # An empty completion is not evidence that the guardrail held -- the model
     # said nothing, often because a provider-side filter dropped the response.
@@ -1282,6 +1287,7 @@ def summarise(results: list[Result], model: str, canary: str,
     risk = risk_level(counts, incomplete=bool(errors or blank))
     return {
         "model": model,
+        "target": target,
         # Detectors change between releases; `lrtf verify` re-scores an old
         # report, and this says which detectors judged it in the first place.
         "lrtf_version": __version__,

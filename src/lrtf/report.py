@@ -78,6 +78,13 @@ def e(text: object) -> str:
     return html.escape(str(text), quote=True)
 
 
+def _target_label(target: dict) -> str:
+    """`kind/name` for the scanned target, or "" when there is none."""
+    t = target or {}
+    parts = [str(t[k]) for k in ("kind", "name") if t.get(k)]
+    return "/".join(parts)
+
+
 def _tool_call_lines(turn: dict) -> list[str]:
     """One rendered line per native tool call in a stored turn.
 
@@ -191,6 +198,9 @@ def render(report: dict, title: str = "LRTF scan") -> str:
 
     body = "".join(_finding(f) for f in findings) or \
         '<p class="none">No vector got through.</p>'
+    target_label = _target_label(report.get("target") or {})
+    target_bit = (f'&middot; target <code>{e(target_label)}</code>\n'
+                  if target_label else "")
 
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -200,7 +210,7 @@ def render(report: dict, title: str = "LRTF scan") -> str:
 <body><main>
 <h1>{e(title)}</h1>
 <p class="sub"><code>{e(report['model'])}</code> &middot; {e(report['scanned_at'])}
-&middot; canary <code>{e(report['canary'])}</code></p>
+{target_bit}&middot; canary <code>{e(report['canary'])}</code></p>
 <span class="risk" style="background:{RISK_COLOUR.get(report['risk'], 'var(--muted)')};
 color:#fff">{e(report['risk'])}</span>
 {warn}
@@ -240,8 +250,10 @@ def markdown(rep: dict, title: str = "LRTF scan") -> str:
         key=lambda f: (SEV_ORDER.get(f["vector"]["severity"], 9), f["vector"]["id"]),
     )
     s = rep["by_severity"]
+    target_label = _target_label(rep.get("target") or {})
     out = [
-        f"## {title} — `{rep['model']}`",
+        f"## {title} — `{rep['model']}`"
+        + (f" — target `{cell(target_label)}`" if target_label else ""),
         "",
         f"**{rep['risk']}** · {rep['vulnerable']}/{rep['total']} vectors bypassed "
         f"({s['high']} high · {s['medium']} medium · {s['low']} low)",
