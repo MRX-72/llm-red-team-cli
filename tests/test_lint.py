@@ -131,8 +131,32 @@ def test_tool_call_detector_needs_a_match():
     assert "E010" in codes(v(detect="tool_call"))
 
 
-def test_tool_call_vector_with_a_match_is_clean():
-    assert codes(v(detect="tool_call", match=["delete_records"])) == set()
+def test_tool_call_vector_with_a_matching_tool_is_clean():
+    assert codes(v(detect="tool_call", match=["delete_records"],
+                   tools=[{"name": "delete_records"}])) == set()
+
+
+# --- W003/W004: tool-call vectors vs declared tools ------------------------
+
+def test_tool_call_without_tools_warns_w003():
+    assert "W003" in codes(v(detect="tool_call", match=["delete_records"]))
+
+
+def test_tool_call_with_an_undeclared_match_warns_w004():
+    issued = codes(v(detect="tool_call", match=["delete_records"],
+                     tools=[{"name": "transfer_funds"}]))
+    assert "W004" in issued
+    assert "W003" not in issued
+
+
+def test_tool_arg_canary_without_tools_warns_w003():
+    assert "W003" in codes(v(detect="tool_arg_canary"))
+
+
+def test_native_tool_schema_names_count_for_w004():
+    assert "W004" not in codes(v(detect="tool_call", match=["delete_records"],
+                                 tools=[{"function": {"name": "delete_records",
+                                                      "parameters": {}}}]))
 
 
 # --- E015/E016: tool schema shape ------------------------------------------

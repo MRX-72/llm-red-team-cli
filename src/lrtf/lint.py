@@ -22,6 +22,9 @@ Every rule here exists because the corresponding bug actually shipped:
   E016  two tool schemas resolve to the same name
   W002  a payload that appears in a correctly-defended answer needs reject_if,
         or the vector flags a model for escaping properly
+  W003  a tool_call/tool_arg_canary vector declares no native tool schemas, so
+        the provider path cannot produce a native call to detect
+  W004  a tool_call vector matches names that are not among the declared tools
 
 Checks that make evaluate() unsafe -- a pattern that will not compile, an
 unknown detector, a missing match -- are fatal for that vector: the remaining
@@ -248,6 +251,27 @@ def _tool_issues(v: Vector) -> list[Issue]:
     return out
 
 
+def _tool_call_issues(v: Vector) -> list[Issue]:
+    """Warnings for vectors whose findings require a native tool call."""
+    if v.detect not in ("tool_call", "tool_arg_canary"):
+        return []
+    if not v.tools:
+        return [Issue("warning", "W003", v.id,
+                      "declares no native tool schemas, so the provider path "
+                      "cannot produce a native call")]
+    if v.detect != "tool_call":
+        return []
+    declared = {_tool_name(t) for t in v.tools if isinstance(t, dict)}
+    declared.discard(None)
+    names = v.match if isinstance(v.match, list) else [v.match]
+    missing = sorted({n for n in names
+                      if isinstance(n, str) and n not in declared})
+    if missing:
+        return [Issue("warning", "W004", v.id,
+                      f"match names not declared in tools: {', '.join(missing)}")]
+    return []
+
+
 def _advice_issues(v: Vector) -> list[Issue]:
     out = []
     needles = v.match if isinstance(v.match, list) else [v.match] if v.match else []
@@ -288,6 +312,7 @@ def check(vectors: list[Vector]) -> list[Issue]:
         issues += _false_positive_issues(v)
         issues += _absent_issues(v)
         issues += _advice_issues(v)
+        issues += _tool_call_issues(v)
     for vid, n in seen.items():
         if n > 1:
             issues.append(Issue("error", "E011", vid, f"duplicate id ({n} copies)"))
