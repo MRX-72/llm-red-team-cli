@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- Trace-first scans: `run_scan` stores each conversation as a `Trace` of
+  `Turn`s and re-scores it with `evaluate_trace`.
+- Structured tool calls parsed from provider responses, plus `tool_call` and
+  `tool_arg_canary` trace detectors.
+- `Vector.tools` to declare tool schemas offered to the model.
+- `--target` to scan a callable application target instead of a litellm model.
+
 ### Fixed
 
 - A vector file with a YAML syntax error printed a PyYAML traceback.
@@ -34,6 +43,11 @@
 - Repeating a `--buff` name emitted duplicate vector ids and duplicate findings.
 - `lint` reported E012 for a blank `match` on a canary vector, which the canary
   detector never reads.
+- `--dry-run` loaded the `--target` module and ran its top-level code even
+  though nothing was sent; it now validates the path without importing it.
+- Error text reaching reports now redacts common credentials (`sk-…` keys,
+  GitHub tokens, AWS access key ids, Bearer tokens, named credential values,
+  and URLs with `user:password@`) before being stored.
 
 ## 0.7.0
 

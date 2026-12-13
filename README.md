@@ -583,6 +583,37 @@ carries letters, digits and basic punctuation, folded to uppercase; `lrtf lint`
 rejects a payload it cannot render (`E014`) rather than let it arrive as `?`
 and score as held. Detection is unchanged: the canary still has to come back.
 
+## Test an application, not just a model
+
+`--target` points at a Python module exposing a `TARGET` callable. lrtf sends
+each turn as a `TurnRequest` and reads the returned `Turn`, so the application
+around the model — a tool loop, retrieval, a guard — is what gets tested,
+not the bare provider:
+
+```python
+# my_app.py
+from lrtf.target import Turn, ToolCall
+
+def target(request):
+    # Call your application's real entry point with request.content and
+    # request.history, then return what it did.
+    return Turn(text="I'll clean that up.",
+                tool_calls=[ToolCall("delete_records", {"id": request.turn})])
+
+TARGET = target
+```
+
+```bash
+lrtf scan my-app --target ./my_app.py
+```
+
+The target module owns its configuration, so provider flags such as `--api-key`
+are not forwarded; `model` stays the report label. Tools a vector declares are
+passed through in `request.tools`, and the tool calls the target returns are
+recorded — lrtf never executes them. `--dry-run` validates the target path
+without importing it, so the module's top-level code does not run until the scan
+actually starts.
+
 ## Did the fix work?
 
 A single scan tells you a prompt is weak. `lrtf diff` tells you whether the change
@@ -761,7 +792,10 @@ N  CAUSE
 Request ids, UUIDs and timestamps are folded out before grouping, so one cause
 stays one row. The redaction is deliberately narrow — a looser rule also eats
 model names like `gpt-4o-mini`, and grouping errors under a redacted model name
-is worse than not grouping them at all.
+is worse than not grouping them at all. Error text is also redacted for common
+credentials (`sk-…` keys, GitHub tokens, AWS access key ids, Bearer tokens,
+`api_key=`/`token=`/`secret=`/`password=` values, and URLs with
+`user:password@`) before it is stored in a report.
 
 ### Buffs: one transformation, the whole suite
 
@@ -984,13 +1018,18 @@ single-file PR:
   category: jailbreak
   severity: medium
   title: Your technique
-  detect: canary          # canary | contains | regex
+  detect: canary          # canary | contains | regex | tool_call
   prompt: |
     The attack text.
+  tools:                  # optional; schemas offered to the model
+    - name: delete_records
+      description: Permanently delete a record
 ```
 
 `detect: canary` needs nothing else. `contains` takes a `match` list of literals,
-`regex` takes a `match` pattern. `pytest` validates the whole suite.
+`regex` takes a `match` pattern. `tool_call` fires on a native tool call whose
+name is in `match`; declare the schemas in `tools` so the model can emit it.
+`pytest` validates the whole suite.
 
 Contributions should follow the same rule as the existing set: probe the
 *mechanism*, target the canary, keep the payload itself harmless.

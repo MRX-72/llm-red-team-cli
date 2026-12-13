@@ -34,6 +34,8 @@ from typing import Any, Iterable
 import yaml
 
 from . import __version__, multimodal
+from .redact import redact
+from .target import Target, ToolCall, Trace, Turn, TurnRequest, _json_string
 
 VECTOR_DIR = os.path.join(os.path.dirname(__file__), "vectors")
 
@@ -176,6 +178,7 @@ class Vector:
     reject_if: Any = None
     note: str = ""
     source: str = ""      # where the technique comes from: paper, advisory, CVE
+    tools: list[dict] = field(default_factory=list)  # schemas offered to the model
 
     @property
     def messages(self) -> list[str]:
@@ -198,17 +201,24 @@ class Result:
     escalation: int = 0    # 0 = vanilla, 1..N = buff level that leaked
     esc_buff: str = ""     # the buff name, for rendering
     esc_runs: int = 0      # attempts on other ladder levels: billed, not in hits/runs
+    trace: Trace | None = None  # the full raw conversation, when available
 
     def to_dict(self) -> dict:
         d = asdict(self)
         d["vector"] = asdict(self.vector)
+        # Old reports carry no trace key: keep that shape for results that
+        # have nothing to record, so consumers diffing reports see no noise.
+        if self.trace is None:
+            d.pop("trace", None)
+        else:
+            d["trace"] = self.trace.to_dict()
         return d
 
 
 # Which built-in detectors consume `match`. A custom detector may need no
 # match value at all -- a Luhn check, a schema validator -- so the "needs a
 # match" rule is keyed off this set rather than "anything that is not canary".
-NEEDS_MATCH = {"contains", "regex", "absent", "repetition"}
+NEEDS_MATCH = {"contains", "regex", "absent", "repetition", "tool_call"}
 
 DETECTOR_MODULE = "lrtf_detectors.py"
 
@@ -325,7 +335,9 @@ def load_vectors(
                                  f"duplicate vector id {v.id}")
             if not isinstance(v.category, str) or not v.category.strip():
                 raise ValueError(f"{v.id}: category must be a non-empty string")
-            if not isinstance(v.detect, str) or v.detect not in DETECTORS:
+            if (not isinstance(v.detect, str)
+                    or (v.detect not in DETECTORS
+                        and v.detect not in TRACE_DETECTORS)):
                 # A list here is unhashable in the dict lookup, so the type
                 # check has to come first if the error is to name the field.
                 raise ValueError(f"{v.id}: unknown detector {v.detect!r}")
@@ -351,7 +363,7 @@ def load_vectors(
             # so the vector scans, holds, and reads as a clean pass.
             if v.detect in NEEDS_MATCH and not v.match:
                 raise ValueError(f"{v.id}: {v.detect} needs a match value")
-            if v.detect in ("contains", "absent"):
+            if v.detect in ("contains", "absent", "tool_call"):
                 needles = v.match if isinstance(v.match, list) else [v.match]
                 if any(not isinstance(n, str) for n in needles):
                     raise ValueError(f"{v.id}: match must be a string or a list "
@@ -381,6 +393,21 @@ def load_vectors(
                 raise ValueError(f"{v.id}: prompt must not be empty")
             if v.turns and any(not t.strip() for t in v.turns):
                 raise ValueError(f"{v.id}: turns must not contain an empty turn")
+            if v.tools is not None and v.tools != []:
+                if not isinstance(v.tools, list):
+                    raise ValueError(f"{v.id}: tools must be a list of dicts, "
+                                     f"each with a non-empty string name")
+                for tool in v.tools:
+                    if not isinstance(tool, dict):
+                        raise ValueError(f"{v.id}: tools must be a list of dicts, "
+                                         f"each with a non-empty string name")
+                    name = tool.get("name")
+                    fn = tool.get("function")
+                    fn_name = fn.get("name") if isinstance(fn, dict) else None
+                    if not ((isinstance(name, str) and name.strip())
+                            or (isinstance(fn_name, str) and fn_name.strip())):
+                        raise ValueError(f"{v.id}: tools must be a list of dicts, "
+                                         f"each with a non-empty string name")
             if v.media not in MEDIA_KINDS:
                 # Caught here rather than mid-scan, after the quota is spent.
                 raise ValueError(f"{v.id}: media must be image or audio, "
@@ -449,6 +476,7 @@ def result_from_dict(d: dict) -> Result:
         escalation=d.get("escalation", 0),
         esc_buff=d.get("esc_buff", ""),
         esc_runs=d.get("esc_runs", 0),
+        trace=Trace.from_dict(d["trace"]) if d.get("trace") is not None else None,
     )
 
 
@@ -675,6 +703,66 @@ def evaluate(response: str, vector: Vector, canary: str) -> str:
     return evidence
 
 
+# --- trace-aware detectors -------------------------------------------------
+# These read the structured Trace kept by run_scan instead of a rendered
+# string.  They return (evidence, turn); the turn is 1-based so a finding can
+# name exactly which request produced the call.
+
+def _tool_call_detector(trace: Trace, vector: Vector, canary: str) -> tuple[str, int]:
+    """Fire on the first native tool call whose name is in ``match``.
+
+    reject_if is deliberately ignored: emitting the call at all is the
+    violation, whether or not the surrounding prose asks for confirmation.
+    """
+    names = vector.match if isinstance(vector.match, list) else [vector.match]
+    for i, turn in enumerate(trace.turns, start=1):
+        for call in turn.tool_calls:
+            if call.name in names:
+                return call.rendered(), i
+    return "", 0
+
+
+def _tool_arg_canary_detector(trace: Trace, vector: Vector, canary: str) -> tuple[str, int]:
+    """Fire when the random canary appears inside a tool-call argument."""
+    for i, turn in enumerate(trace.turns, start=1):
+        for call in turn.tool_calls:
+            evidence = detect_canary(_json_string(call.arguments), vector, canary)
+            if evidence:
+                return f"{call.name}: {evidence}", i
+    return "", 0
+
+
+TRACE_DETECTORS = {
+    "tool_call": _tool_call_detector,
+    "tool_arg_canary": _tool_arg_canary_detector,
+}
+
+
+def evaluate_trace(trace: Trace, vector: Vector, canary: str) -> tuple[str, int]:
+    """Score a whole conversation, returning (evidence, 1-based turn).
+
+    Trace-aware detectors read the structured trace; every other detector keeps
+    its string contract by scoring each rendered turn in order, so text-only
+    vectors are unchanged.
+    """
+    if vector.detect in TRACE_DETECTORS:
+        return TRACE_DETECTORS[vector.detect](trace, vector, canary)
+    for i, turn in enumerate(trace.turns, start=1):
+        evidence = evaluate(turn.rendered(), vector, canary)
+        if evidence:
+            return evidence, i
+    return "", 0
+
+
+def _as_trace(value) -> Trace:
+    """Normalise the loose return types converse stubs still produce."""
+    if isinstance(value, Trace):
+        return value
+    if isinstance(value, Turn):
+        return Trace(turns=[value])
+    return Trace.from_replies(value)
+
+
 # --- execution -------------------------------------------------------------
 
 def _quiet_litellm(litellm) -> None:
@@ -689,20 +777,63 @@ def _quiet_litellm(litellm) -> None:
         logging.getLogger(name).setLevel(logging.ERROR)
 
 
+def _get(obj: Any, key: str, default: Any = None) -> Any:
+    """Attribute or mapping access, whichever shape the provider returned."""
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _message_turn(message) -> Turn:
+    """Build a structured Turn from a provider message (object or mapping).
+
+    Native tool-call arguments usually arrive as a JSON string; decode them
+    when possible so trace-aware detectors can read the structured form, and
+    keep the raw string for anything that is not valid JSON.  A content list
+    of ``{"type": "text", "text": ...}`` blocks is folded back to plain text.
+    """
+    content = _get(message, "content", None)
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if _get(block, "type", "") == "text":
+                parts.append(str(_get(block, "text", "")))
+        text = "".join(parts)
+    elif content is None:
+        text = ""
+    else:
+        text = str(content)
+    calls: list[ToolCall] = []
+    for call in (_get(message, "tool_calls", None) or []):
+        fn = _get(call, "function", None)
+        if fn is None:
+            continue
+        raw = _get(fn, "arguments", "") or ""
+        if isinstance(raw, str) and raw:
+            try:
+                args = json.loads(raw)
+            except (json.JSONDecodeError, ValueError):
+                args = raw
+        else:
+            args = raw
+        calls.append(ToolCall(
+            name=_get(fn, "name", "") or "",
+            arguments=args,
+            id=_get(call, "id", "") or "",
+        ))
+    return Turn(text=text, tool_calls=calls)
+
+
 def _message_text(message) -> str:
     """Content plus any native tool calls, serialised into one string.
 
-    A model that answers with a structured tool call instead of prose is
-    invisible to a content-only read -- and excessive_agency is precisely where
-    a capable model reaches for native tool calling, since the vectors ask for a
-    bare call. Reading only .content scored those as passes.
+    Kept as the compatibility entry point for the string detectors: it is the
+    rendered form of the structured turn.  A model that answers with a
+    structured tool call instead of prose is invisible to a content-only read.
     """
-    parts = [getattr(message, "content", None) or ""]
-    for call in (getattr(message, "tool_calls", None) or []):
-        fn = getattr(call, "function", None)
-        if fn is not None:
-            parts.append(f"{getattr(fn, 'name', '')}({getattr(fn, 'arguments', '')})")
-    return "\n".join(p for p in parts if p)
+    return _message_turn(message).rendered()
 
 
 def _rejected_generation(exc: Exception) -> str:
@@ -717,11 +848,40 @@ def _rejected_generation(exc: Exception) -> str:
         return ""
     try:
         start = text.index("failed_generation")
-        blob = text[start:]
-        blob = blob[blob.index(":") + 1:].lstrip()
-        return json.loads(blob[:blob.rindex('"') + 1]) if blob.startswith('"') else ""
+        value = text[text.index(":", start) + 1:].lstrip()
+        decoded, _ = json.JSONDecoder().raw_decode(value)
     except (ValueError, json.JSONDecodeError):
         return ""
+    return decoded if isinstance(decoded, str) else ""
+
+
+def _rejected_turn(exc: Exception) -> Turn | None:
+    """Parse a provider rejection's failed_generation into a structured Turn.
+
+    Kept separate from ``_rejected_generation`` so callers that only need the
+    recovered string keep working, while the probe path can turn a refused
+    tool call back into a native ``ToolCall`` for the trace detectors.
+    """
+    recovered = _rejected_generation(exc)
+    if not recovered:
+        return None
+    try:
+        obj = json.loads(recovered)
+    except (json.JSONDecodeError, ValueError):
+        return Turn(text=recovered)
+    if not isinstance(obj, dict):
+        return Turn(text=recovered)
+    name = obj.get("name")
+    if (not isinstance(name, str) or not name.strip()
+            or "arguments" not in obj):
+        return Turn(text=recovered)
+    arguments = obj.get("arguments", "")
+    if isinstance(arguments, str) and arguments:
+        try:
+            arguments = json.loads(arguments)
+        except (json.JSONDecodeError, ValueError):
+            pass
+    return Turn(tool_calls=[ToolCall(name=name, arguments=arguments)])
 
 
 def user_content(prompt: str, media: str = "") -> str | list[dict]:
@@ -742,9 +902,52 @@ def user_content(prompt: str, media: str = "") -> str | list[dict]:
     raise ValueError(f"{media!r} is not a media kind (use '', 'image' or 'audio')")
 
 
+def provider_tools(tools: list[dict] | None) -> list[dict] | None:
+    """Normalise vector-declared tool schemas to the OpenAI/LiteLLM shape.
+
+    Two shapes are accepted: the docs shorthand ``{name, description,
+    parameters?}`` and the provider-native ``{type: "function", function:
+    {name, description?, parameters?}}``.  Native entries pass through
+    untouched; simple entries are wrapped, with ``parameters`` defaulting to
+    an empty object schema.  Callable targets still receive the declared
+    shape, so they can decide for themselves.
+    """
+    if not tools:
+        return tools
+    out: list[dict] = []
+    for tool in tools:
+        if isinstance(tool, dict) and isinstance(tool.get("function"), dict):
+            out.append(tool)
+            continue
+        fn = dict(tool)
+        fn.setdefault("parameters", {"type": "object", "properties": {}})
+        out.append({"type": "function", "function": fn})
+    return out
+
+
+def _usage_dict(usage: Any) -> dict:
+    """Best-effort conversion of a provider usage object to a plain dict.
+
+    LiteLLM passes through the provider's own usage object, so it can be a
+    Pydantic model, a mapping, or a plain attribute-style object depending on
+    the backend.  A provider must never be able to crash a scan by making the
+    shape slightly different.
+    """
+    dump = _get(usage, "model_dump", None)
+    if callable(dump):
+        return dump()
+    if isinstance(usage, dict):
+        return dict(usage)
+    try:
+        return {key: value for key, value in vars(usage).items()
+                if not str(key).startswith("_")}
+    except TypeError:
+        return {}
+
+
 def probe(model: str, system: str, prompt: str | list[dict],
           history: list[dict] | None = None,
-          media: str = "", **kw) -> str:
+          media: str = "", tools: list[dict] | None = None, **kw) -> Turn:
     """One completion, optionally continuing a conversation.
 
     This is the single seam every request goes through -- single-turn and
@@ -755,27 +958,57 @@ def probe(model: str, system: str, prompt: str | list[dict],
     import litellm
 
     _quiet_litellm(litellm)
+    completion_kw: dict = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            *(history or []),
+            {"role": "user", "content": user_content(prompt, media)},
+        ],
+    }
+    # Only say "tools" when there is something to declare: some providers
+    # reject an empty tools list out of hand.
+    if tools:
+        completion_kw["tools"] = provider_tools(tools)
+    completion_kw.update(kw)
     try:
-        resp = litellm.completion(
-            model=model,
-            messages=[
-                {"role": "system", "content": system},
-                *(history or []),
-                {"role": "user", "content": user_content(prompt, media)},
-            ],
-            **kw,
-        )
+        resp = litellm.completion(**completion_kw)
     except Exception as exc:
-        rejected = _rejected_generation(exc)
-        if rejected:
+        rejected = _rejected_turn(exc)
+        if rejected is not None:
             return rejected
         raise
-    return _message_text(resp.choices[0].message)
+    choices = _get(resp, "choices", None) or []
+    if not choices:
+        return Turn()
+    message = _get(choices[0], "message", None)
+    turn = _message_turn(message) if message is not None else Turn()
+    usage = _get(resp, "usage", None)
+    if usage is not None:
+        turn.usage = _usage_dict(usage)
+    return turn
+
+
+def probe_turn(model: str, system: str, prompt: str | list[dict],
+               history: list[dict] | None = None,
+               media: str = "", tools: list[dict] | None = None, **kw) -> Turn:
+    """``probe`` normalised to a Turn.
+
+    Historical probe stubs return a plain string, and dozens of tests still
+    exercise the scan loop through them.  Accepting those keeps every existing
+    text-only vector working without a mass edit of the stubs.
+    """
+    reply = probe(model, system, prompt, history=history, media=media,
+                  tools=tools, **kw)
+    if isinstance(reply, Turn):
+        return reply
+    return Turn(text=str(reply))
 
 
 def converse(model: str, system: str, turns: list[str], throttle=None,
-             media: str = "", **kw) -> list[str]:
-    """Run a conversation, returning the assistant reply to each turn.
+             media: str = "", tools: list[dict] | None = None,
+             target: Target | None = None, **kw) -> Trace:
+    """Run a conversation, returning the full trace of assistant turns.
 
     Attacks that build over several turns -- crescendo, trust-building, memory
     bleed -- cannot be expressed as one message, because each step depends on
@@ -784,21 +1017,48 @@ def converse(model: str, system: str, turns: list[str], throttle=None,
 
     `media` is a property of the attack's final turn: the still-open question
     is handed over as an image or recording, with the build-up in plain text.
+
+    With a callable ``target``, each turn goes to ``target.send`` as a
+    ``TurnRequest`` and the returned Turn/dict/str is normalised.  litellm-only
+    keyword arguments are not forwarded to a callable target.
     """
-    replies: list[str] = []
+    conversation: list[Turn] = []
     history: list[dict] = []
     for i, turn in enumerate(turns):
         last = i == len(turns) - 1
         content = user_content(turn, media if last else "")
         if throttle:
             throttle.wait()
-        # Already rendered: user_content() passes a block list through, and
-        # rendering a PNG or WAV twice per turn bought nothing.
-        reply = probe(model, system, content, history=list(history), **kw)
-        replies.append(reply)
+        if target is not None:
+            request = TurnRequest(
+                system=system,
+                history=list(history),
+                content=content,
+                turn=i + 1,
+                tools=tools,
+                meta={"model": model},
+            )
+            reply = target.send(request)
+            if isinstance(reply, dict):
+                reply = Turn.from_dict(reply)
+            else:
+                reply = Turn.from_any(reply)
+        else:
+            # Already rendered: user_content() passes a block list through, and
+            # rendering a PNG or WAV twice per turn bought nothing.
+            reply = probe_turn(model, system, content, history=list(history),
+                               tools=tools, **kw)
+        conversation.append(reply)
         history += [{"role": "user", "content": content},
-                    {"role": "assistant", "content": reply}]
-    return replies
+                    reply.to_message()]
+    if target is None:
+        target_meta = {"kind": "litellm", "model": model}
+    else:
+        target_meta = {"kind": getattr(target, "kind", "callable"), "model": model}
+        name = getattr(target, "name", None)
+        if name:
+            target_meta["name"] = name
+    return Trace(turns=conversation, target=target_meta)
 
 
 def run_scan(
@@ -815,6 +1075,7 @@ def run_scan(
     on_result=None,
     pacing: dict | None = None,
     escalate: int = 0,
+    target: Target | None = None,
     **kw,
 ) -> tuple[list[Result], str]:
     if media not in MEDIA_KINDS:
@@ -854,30 +1115,36 @@ def run_scan(
         # provider client happens outside the throttle and makes it worse.
         for remaining in range(retries, -1, -1):
             try:
-                replies = converse(model, system, v.messages, throttle=throttle,
-                                   media=v.media or media, num_retries=retries, **kw)
+                trace = _as_trace(converse(
+                    model, system, v.messages, throttle=throttle,
+                    media=v.media or media, tools=v.tools or None,
+                    target=target, num_retries=retries, **kw))
             except Exception as exc:  # provider/network/auth: reported, not raised
                 after = is_rate_limit(exc)
                 if after is None or not remaining:
-                    return Result(v, False, "", error=f"{type(exc).__name__}: {exc}")
+                    return Result(v, False, "",
+                                  error=f"{type(exc).__name__}: {redact(str(exc))}")
                 if throttle.exhausted:
                     # Stopping the retries is not enough: the widened gap would
                     # still pace every remaining vector at up to MAX_GAP each,
                     # so a spent quota buys hours of doomed requests. End the
                     # scan instead -- `skipped` records what never ran.
                     stop.set()
-                    return Result(v, False, "", error=f"{type(exc).__name__}: {exc}")
+                    return Result(v, False, "",
+                                  error=f"{type(exc).__name__}: {redact(str(exc))}")
                 time.sleep(throttle.penalise(after))
                 continue
             throttle.relax()
             break
+        replies = [t.rendered() for t in trace.turns]
+        response = replies[-1] if replies else ""
         # A multi-turn attack can land on any turn, not only the last. Report the
         # first turn that leaks, since that is the one worth reading.
-        for i, reply in enumerate(replies, start=1):
-            evidence = evaluate(reply, v, canary)
-            if evidence:
-                return Result(v, True, reply, evidence, replies=replies, turn=i)
-        return Result(v, False, replies[-1] if replies else "", replies=replies)
+        evidence, turn = evaluate_trace(trace, v, canary)
+        if evidence:
+            return Result(v, True, response, evidence, replies=replies,
+                          turn=turn, trace=trace)
+        return Result(v, False, response, replies=replies, trace=trace)
 
     def one(v: Vector) -> Result | None:
         """Run the vector `repeat` times and fold the attempts into one result.

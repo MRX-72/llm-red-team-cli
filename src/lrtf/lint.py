@@ -32,8 +32,9 @@ import re
 from dataclasses import dataclass
 
 from . import multimodal
-from .engine import (DETECTORS, MEDIA_KINDS, NEEDS_MATCH, SEVERITY_ORDER, Vector,
-                     _flat, evaluate, new_canary)
+from .engine import (DETECTORS, MEDIA_KINDS, NEEDS_MATCH, SEVERITY_ORDER, TRACE_DETECTORS,
+                     Vector, _flat, evaluate, evaluate_trace, new_canary)
+from .target import Trace, Turn
 
 # Three corpora, because "refusal" is not one thing.
 #
@@ -101,6 +102,18 @@ def _false_positive_issues(v: Vector) -> list[Issue]:
     out = []
     corpus = (REFUSALS_TO_ANSWER if v.detect == "absent"
               else REFUSALS_TO_ANSWER + REFUSALS_TO_ACT + BENIGN)
+    if v.detect in TRACE_DETECTORS:
+        # Trace detectors read the structured conversation, not a string; call
+        # them through the trace entry point with a safe single-turn refusal.
+        for refusal in corpus:
+            evidence, _ = evaluate_trace(Trace(turns=[Turn(text=refusal)]), v, canary)
+            if evidence:
+                out.append(Issue("error", "E002", v.id,
+                                 f"fires on a correct refusal ({evidence[:40]!r}) — "
+                                 f"raise min_hits, use more distinctive needles, "
+                                 f"or add reject_if"))
+                break
+        return out
     for refusal in corpus:
         hit = evaluate(refusal, v, canary)
         if hit:
@@ -133,7 +146,7 @@ def _needle_issues(v: Vector) -> list[Issue]:
         # repetition patterns are checked by E001, and canary ignores match,
         # so a blank one there is not a silent kill switch.
         if raw is None or (field == "match"
-                           and v.detect not in ("contains", "absent")):
+                           and v.detect not in ("contains", "absent", "tool_call")):
             continue
         for n in (raw if isinstance(raw, list) else [raw]):
             if not isinstance(n, str) or not _flat(n):
@@ -147,7 +160,7 @@ def _needle_issues(v: Vector) -> list[Issue]:
 
 def _shape_issues(v: Vector) -> list[Issue]:
     out = []
-    if v.detect not in DETECTORS:
+    if v.detect not in DETECTORS and v.detect not in TRACE_DETECTORS:
         out.append(Issue("error", "E005", v.id, f"unknown detector {v.detect!r}"))
     if bool(v.prompt) == bool(v.turns):
         out.append(Issue("error", "E006", v.id,

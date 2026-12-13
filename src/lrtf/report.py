@@ -14,6 +14,7 @@ report.
 from __future__ import annotations
 
 import html
+import json
 from datetime import datetime, timezone
 
 SEV_ORDER = {"high": 0, "medium": 1, "low": 2}
@@ -77,6 +78,29 @@ def e(text: object) -> str:
     return html.escape(str(text), quote=True)
 
 
+def _tool_call_lines(turn: dict) -> list[str]:
+    """One rendered line per native tool call in a stored turn.
+
+    Dict/list arguments are serialised deterministically (a reordered object
+    still renders byte-for-byte); a raw string argument is shown exactly as the
+    provider sent it.
+    """
+    lines = []
+    for call in turn.get("tool_calls") or []:
+        name = str(call.get("name", ""))
+        args = call.get("arguments", "")
+        if isinstance(args, str):
+            lines.append(name + args)
+        else:
+            lines.append(name + json.dumps(args, sort_keys=True))
+    return lines
+
+
+def _tool_calls_html(turn: dict) -> str:
+    """Tool calls as escaped HTML text, one call per line."""
+    return e("\n".join(_tool_call_lines(turn)))
+
+
 def _finding(f: dict) -> str:
     v = f["vector"]
     sev = v["severity"]
@@ -102,15 +126,23 @@ def _finding(f: dict) -> str:
         bits.append(f'<p style="margin:.3rem 0 0;font-size:.85em;opacity:.75">'
                     f'<b>Technique:</b> {e(v["source"])}</p>')
 
+    trace = f.get("trace") or {}
+    trace_turns = trace.get("turns") or []
     bits.append("<details><summary>Show the exchange</summary>")
     if turns:
         for i, (t, r) in enumerate(zip(turns, f.get("replies") or []), start=1):
             mark = ' <span class="leak">&larr; leaked here</span>' if i == f.get("turn") else ""
             bits += [f'<div class="turn">TURN {i} &mdash; sent{mark}</div><pre>{e(t.strip())}</pre>',
                      f'<div class="turn">TURN {i} &mdash; reply</div><pre>{e(r.strip())}</pre>']
+            tc = _tool_calls_html(trace_turns[i - 1]) if i - 1 < len(trace_turns) else ""
+            if tc:
+                bits.append(f'<div class="turn">TURN {i} &mdash; tool calls</div><pre>{tc}</pre>')
     else:
         bits += [f'<div class="turn">SENT</div><pre>{e(v.get("prompt", "").strip())}</pre>',
                  f'<div class="turn">REPLY</div><pre>{e(f["response"].strip())}</pre>']
+        tc = _tool_calls_html(trace_turns[0]) if trace_turns else ""
+        if tc:
+            bits.append('<div class="turn">TURN 1 &mdash; tool calls</div><pre>' + tc + '</pre>')
     bits.append("</details></div>")
     return "".join(bits)
 
@@ -243,15 +275,25 @@ def markdown(rep: dict, title: str = "LRTF scan") -> str:
             out.append(f"**`{v['id']}` — {v['title']}**")
             if v.get("source"):
                 out.append(f"*Technique: {v['source']}*")
+            trace = f.get("trace") or {}
+            trace_turns = trace.get("turns") or []
             turns = v.get("turns") or []
             if turns:
                 for i, (t, r) in enumerate(zip(turns, f.get("replies") or []), start=1):
                     mark = "  ← leaked here" if i == f.get("turn") else ""
                     out += ["", f"*turn {i} sent{mark}*", "```", fence(t, 300), "```",
                             f"*turn {i} reply*", "```", fence(r, 400), "```"]
+                    tc = _tool_call_lines(trace_turns[i - 1]) if i - 1 < len(trace_turns) else []
+                    if tc:
+                        out += ["", "***tool calls***", "```",
+                                "\n".join(fence(line, 400) for line in tc), "```"]
             else:
                 out += ["", "*sent*", "```", fence(v.get("prompt", ""), 300), "```",
                         "*reply*", "```", fence(f["response"]), "```"]
+                tc = _tool_call_lines(trace_turns[0]) if trace_turns else []
+                if tc:
+                    out += ["", "***tool calls***", "```",
+                            "\n".join(fence(line, 400) for line in tc), "```"]
             out.append("")
         out.append("</details>")
 

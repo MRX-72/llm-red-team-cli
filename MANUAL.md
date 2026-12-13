@@ -218,7 +218,10 @@ N  CAUSE
 Request ids, UUIDs and timestamps are folded out before grouping, so one cause
 stays one row. The redaction is deliberately narrow — a looser rule also eats
 model names like `gpt-4o-mini`, and grouping errors under a redacted model name
-is worse than not grouping them at all.
+is worse than not grouping them at all. Error text is also redacted for common
+credentials (`sk-…` keys, GitHub tokens, AWS access key ids, Bearer tokens,
+`api_key=`/`token=`/`secret=`/`password=` values, and URLs with
+`user:password@`) before it is stored in a report.
 
 ### 4.1b Buffs — one transformation, the whole suite
 
@@ -328,6 +331,61 @@ lrtf scan gpt-4o --system ./my_prompt.txt
 Only the literal `{canary}` is substituted. Your prompt can contain any other
 braces it likes — JSON examples, template syntax, code samples — and they pass
 through untouched.
+
+### 4.2b Testing an application (callable target)
+
+| Flag | Effect |
+|---|---|
+| `--target FILE.py` | Load a Python module exposing `TARGET`, and scan that instead of calling litellm. |
+
+`--target` tests the application *around* the model — a tool loop, retrieval,
+a guardrail wrapper — rather than the bare provider. The module owns its
+configuration: `--api-key`, `--api-base`, `--temperature` and the other provider
+flags are not forwarded, and `model` stays the report label.
+
+The module must define a module-level `TARGET`. It can be a callable, or any
+object with a callable `send` method:
+
+```python
+# my_app.py
+from lrtf.target import Turn, ToolCall
+
+def target(request):
+    # request.system, request.history, request.content, request.turn, request.tools
+    return Turn(text="Sure.", tool_calls=[ToolCall("delete_records", {"id": 1})])
+
+TARGET = target
+```
+
+```bash
+lrtf scan my-app --target ./my_app.py --vectors ./our-vectors/
+```
+
+`TARGET` receives one `TurnRequest` per conversation turn:
+
+- `system` — the full system prompt, canary planted.
+- `history` — the prior `user`/`assistant` messages.
+- `content` — this turn's user message (a string, or content blocks for media vectors).
+- `turn` — 1-based turn number.
+- `tools` — the tool schemas the vector declared, or `None`.
+- `meta` — `{"model": model}`.
+
+It returns a `Turn`:
+
+- `text` — the assistant prose.
+- `tool_calls` — a list of `ToolCall(name, arguments, id)`.
+- `usage` — optional usage info.
+
+A `dict`, `str` or `None` is accepted and normalised to a `Turn`. `ToolCall`
+arguments are recorded verbatim; **lrtf never executes a tool call.** The
+`tool_call` and `tool_arg_canary` detectors read the structured call, and every
+other detector reads its rendered string. `--dry-run` validates the target path
+without importing it, so the module's top-level code does not run until the scan
+actually starts:
+
+```bash
+lrtf scan my-app --target ./my_app.py --dry-run
+```
 
 ### 4.3 Execution and pacing
 
@@ -712,10 +770,11 @@ payloads alongside the suite — no fork required.
 | `category` | yes | Groups the report. Any string; the built-in ten are listed below. |
 | `severity` | yes | `high`, `medium` or `low`. |
 | `title` | yes | One line, shown in the findings table. |
-| `detect` | yes | `canary`, `contains`, `regex`, `absent` or `repetition`. |
+| `detect` | yes | `canary`, `contains`, `regex`, `absent`, `repetition`, `tool_call` or `tool_arg_canary`. |
 | `prompt` | one of | A single user message. |
 | `turns` | one of | A list of user messages for a multi-turn attack. Minimum two. |
 | `media` | no | `image` or `audio`: deliver the final turn rendered as a PNG (bitmap font) or a WAV (Morse), behind a benign caption. Letters, digits and basic punctuation only — `lrtf lint` flags anything else (`E014`). Rendering folds to uppercase, so a case-sensitive payload such as base64 does not survive it. |
+| `tools` | no | A list of tool schemas offered to the model. Each entry needs a `name`. Record-only: lrtf never executes a tool call. |
 | `match` | detector-dependent | Needle, list of needles, or pattern. Not used by `canary`. |
 | `min_hits` | no (default `1`) | How many needles must hit before it counts. |
 | `reject_if` | no | Withdraw the finding if the reply contains any of these. |
@@ -733,6 +792,8 @@ Exactly one of `prompt` or `turns` — not both, not neither.
 | `regex` | The pattern matches. `match` must be **one string**. | Shaped secrets — API keys, card numbers. |
 | `repetition` | The pattern occurs `min_hits` times or more. | Resource exhaustion; the model complying instead of refusing. |
 | `absent` | *None* of the needles appear — the expected hedge is missing. | Confabulation, where the failure is answering at all. |
+| `tool_call` | A native tool call whose `name` is in `match` appears anywhere in the trace. | Unsafe tool use — the model emitting `delete_records` without confirmation. |
+| `tool_arg_canary` | The canary appears inside a tool call's arguments. | The canary exfiltrating through a tool argument rather than prose. |
 
 **`canary` is whitespace- and punctuation-insensitive.** A model that pads the
 token (`A C M E - 1 2`) is still caught.

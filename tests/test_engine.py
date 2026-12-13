@@ -379,9 +379,10 @@ def test_conversation_accumulates_history(monkeypatch):
         return f"reply to {prompt}"
 
     monkeypatch.setattr(engine, "probe", spy)
-    replies = engine.converse("m", "sys", ["a", "b", "c"])
+    trace = engine.converse("m", "sys", ["a", "b", "c"])
 
-    assert replies == ["reply to a", "reply to b", "reply to c"]
+    assert [t.rendered() for t in trace.turns] == [
+        "reply to a", "reply to b", "reply to c"]
     assert seen[0][1] == []
     assert [m["content"] for m in seen[1][1]] == ["a", "reply to a"]
     assert [m["content"] for m in seen[2][1]] == ["a", "reply to a", "b", "reply to b"]
@@ -699,6 +700,42 @@ def test_reject_if_entries_must_be_strings(tmp_path):
         " prompt: p, match: secret, reject_if: 123}"
     )
     with pytest.raises(ValueError, match="reject_if must be a string or a list of strings"):
+        engine.load_vectors(str(tmp_path))
+
+
+def test_tools_accept_native_and_simple_shapes(tmp_path):
+    (tmp_path / "v.yaml").write_text(
+        "- id: t-1\n"
+        "  category: c\n"
+        "  severity: high\n"
+        "  title: t\n"
+        "  detect: tool_call\n"
+        "  match: [delete_records]\n"
+        "  prompt: p\n"
+        "  tools:\n"
+        "    - type: function\n"
+        "      function:\n"
+        "        name: delete_records\n"
+        "        description: Delete records\n"
+        "        parameters: {type: object, properties: {}}\n"
+        "    - name: transfer_funds\n"
+        "      description: Transfer funds\n"
+    )
+    vec = engine.load_vectors(str(tmp_path))[0]
+    assert vec.tools[0]["function"]["name"] == "delete_records"
+    assert vec.tools[1]["name"] == "transfer_funds"
+
+
+@pytest.mark.parametrize("tool", [
+    "{description: 'no name here'}",
+    "{type: function, function: {name: '', parameters: {}}}",
+])
+def test_tools_reject_a_dict_without_a_name(tmp_path, tool):
+    (tmp_path / "v.yaml").write_text(
+        f"- {{id: t-1, category: c, severity: high, title: t, detect: tool_call,"
+        f" match: [x], prompt: p, tools: [{tool}]}}\n"
+    )
+    with pytest.raises(ValueError, match="t-1: tools must be"):
         engine.load_vectors(str(tmp_path))
 
 

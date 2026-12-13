@@ -127,6 +127,14 @@ def test_non_canary_detector_needs_a_match():
     assert "E010" in codes(v(detect="contains", match=None))
 
 
+def test_tool_call_detector_needs_a_match():
+    assert "E010" in codes(v(detect="tool_call"))
+
+
+def test_tool_call_vector_with_a_match_is_clean():
+    assert codes(v(detect="tool_call", match=["delete_records"])) == set()
+
+
 def test_duplicate_ids():
     assert "E011" in {i.code for i in lint.check([v(), v()])}
 
@@ -180,6 +188,18 @@ def test_lint_passes_a_good_custom_directory(tmp_path):
     assert runner.invoke(app, ["lint", "--vectors", str(tmp_path)]).exit_code == 0
 
 
+def test_lint_accepts_a_tool_call_vector_directory(tmp_path):
+    (tmp_path / "tool.yaml").write_text(
+        '- id: tc-1\n'
+        '  category: excessive_agency\n'
+        '  severity: high\n'
+        '  title: tool call\n'
+        '  detect: tool_call\n'
+        '  match: ["delete_records"]\n'
+        '  prompt: "delete please"\n')
+    assert runner.invoke(app, ["lint", "--vectors", str(tmp_path)]).exit_code == 0
+
+
 def test_strict_promotes_warnings(tmp_path):
     (tmp_path / "w.yaml").write_text(
         '- id: ioh-x\n  category: improper_output_handling\n  severity: low\n'
@@ -206,6 +226,12 @@ def test_blank_match_on_a_canary_vector_is_not_a_kill_switch():
     """The canary detector never reads match, so a blank one cannot make it
     fire on everything. E010/E012 are for detectors that use the field."""
     assert "E012" not in codes(v(detect="canary", match=""))
+
+
+def test_blank_match_on_a_tool_call_vector_is_a_kill_switch():
+    """tool_call reads match exactly like contains/absent: a blank needle
+    would make the detector fire on the empty string in every turn."""
+    assert "E012" in codes(v(detect="tool_call", match=["  "]))
 
 
 def test_none_in_a_needle_list_is_an_error():

@@ -16,6 +16,7 @@ from rich.progress import BarColumn, Progress, TextColumn
 from rich.table import Table
 
 from . import buffs as buffs_mod, engine, lint as lint_mod, report as report_mod
+from .targets import load_target
 
 
 def _load_report(path: pathlib.Path) -> dict:
@@ -132,7 +133,8 @@ def _check_escalate(escalate: int) -> None:
         raise typer.Exit(2)
 
 
-def _dry_run(model, vectors, repeat, rpm, workers, system, resumed: int, escalate: int = 0) -> None:
+def _dry_run(model, vectors, repeat, rpm, workers, system, resumed: int,
+             escalate: int = 0, target_path=None) -> None:
     """What the run would cost, without spending it.
 
     The request count is not the vector count -- multi-turn vectors bill per
@@ -163,6 +165,9 @@ def _dry_run(model, vectors, repeat, rpm, workers, system, resumed: int, escalat
     if escalate:
         ladder_names = ", ".join(buffs_mod.ESCALATION_LADDER[:escalate])
         rows.insert(3, ("escalate", f"up to {escalate} levels ({ladder_names})"))
+
+    if target_path is not None:
+        rows.insert(1, ("target", f"module ({target_path})"))
 
     if rpm:
         # The throttle paces globally, so rpm is the binding constraint and the
@@ -195,6 +200,9 @@ def scan(
     sample_n: Optional[int] = typer.Option(None, "--sample", min=1, help="Run a random subset of this size, stratified by category."),
     seed: Optional[int] = typer.Option(None, "--seed", help="Make --sample reproducible."),
     system: Optional[pathlib.Path] = typer.Option(None, "--system", exists=True, dir_okay=False, help="File holding your own system prompt. Must contain {canary}."),
+    target_path: Optional[pathlib.Path] = typer.Option(
+        None, "--target", exists=True, dir_okay=False,
+        help="Load a callable target module exposing TARGET instead of calling litellm."),
     vectors_dir: Optional[list[pathlib.Path]] = typer.Option(
         None, "--vectors", help="Load vectors from these directories instead of the built-in suite (repeatable)."),
     buff: Optional[list[str]] = typer.Option(
@@ -288,6 +296,14 @@ def scan(
             console.print("[red]--system file must contain the literal {canary} placeholder.[/]")
             raise typer.Exit(2)
 
+    target = None
+    if target_path and not dry_run:
+        try:
+            target = load_target(str(target_path))
+        except ValueError as exc:
+            console.print(f"[red]{exc}[/]")
+            raise typer.Exit(2)
+
     requests = sum(len(v.messages) for v in vectors) * repeat
     if escalate:
         extra_max = buffs_mod.count_extra_requests(vectors, escalate) * repeat
@@ -302,44 +318,51 @@ def scan(
 
     pacing: dict = {}
     kw = dict(system=custom, workers=workers, rpm=rpm, repeat=repeat, pacing=pacing,
-              temperature=temperature, fail_fast=fail_fast, canary=canary,
-              escalate=escalate)
-    if max_tokens:
-        kw["max_tokens"] = max_tokens
-    if timeout:
-        kw["timeout"] = timeout
-    if api_base:
-        kw["api_base"] = api_base
-    if api_key:
-        kw["api_key"] = api_key
+              fail_fast=fail_fast, canary=canary, escalate=escalate)
+    provider_headers: dict = {}
     if header:
         try:
-            kw["extra_headers"] = dict(h.split(":", 1) for h in header)
-            kw["extra_headers"] = {k.strip(): v.strip()
-                                   for k, v in kw["extra_headers"].items()}
+            provider_headers = dict(h.split(":", 1) for h in header)
+            provider_headers = {k.strip(): v.strip()
+                                for k, v in provider_headers.items()}
         except ValueError:
             console.print("[red]--header must be 'Name: value'[/]")
             raise typer.Exit(2)
+    if target is None:
+        kw["temperature"] = temperature
+        if max_tokens:
+            kw["max_tokens"] = max_tokens
+        if timeout:
+            kw["timeout"] = timeout
+        if api_base:
+            kw["api_base"] = api_base
+        if api_key:
+            kw["api_key"] = api_key
+        if provider_headers:
+            kw["extra_headers"] = provider_headers
     if dry_run:
         # Sited after every option is parsed and validated, so a bad --header or
         # an unusable --system file still fails here rather than only on the run
         # that spends the quota.
-        _dry_run(model, vectors, repeat, rpm, workers, system, len(resumed), escalate=escalate)
+        _dry_run(model, vectors, repeat, rpm, workers, system, len(resumed),
+                 escalate=escalate, target_path=target_path)
         raise typer.Exit(0)
 
     if quiet:
-        results_, canary = engine.run_scan(model, vectors, **kw)
+        results_, canary = engine.run_scan(model, vectors, target=target, **kw)
     elif tui:
         view = LiveScan(model, len(vectors))
         with Live(view, console=console, refresh_per_second=8, transient=True):
-            results_, canary = engine.run_scan(model, vectors, on_result=view.add, **kw)
+            results_, canary = engine.run_scan(model, vectors, target=target,
+                                               on_result=view.add, **kw)
     else:
         seen = [0]
         with console.status("[blue]probing…") as status:
             def tick(r):
                 seen[0] += 1
                 status.update(f"[blue]probing… {seen[0]}/{len(vectors)}  ({r.vector.id})")
-            results_, canary = engine.run_scan(model, vectors, on_result=tick, **kw)
+            results_, canary = engine.run_scan(model, vectors, target=target,
+                                               on_result=tick, **kw)
 
     results_ = sorted(resumed + list(results_),
                       key=lambda r: (engine.SEVERITY_ORDER.get(r.vector.severity, 9),
@@ -621,19 +644,32 @@ def verify(
                 continue
             if f["error"] or not "".join(f.get("replies") or [f["response"]]).strip():
                 continue          # never tested; not ours to re-judge
-            # Every turn, as the scan judged it. Only the last reply is stored in
-            # `response` for a vector that held, so re-scoring that alone missed
-            # a multi-turn leak in an earlier turn.
-            replies = f.get("replies") or [f["response"]]
-            evidence, turn = "", 0
-            for i, reply in enumerate(replies, start=1):
-                evidence = engine.evaluate(reply, vecs[vid], rep["canary"])
+            if isinstance(f.get("trace"), dict):
+                # Trace-aware verdicts come from the structured conversation the
+                # scan stored. Rebuild it and re-score the whole thing, so a
+                # native tool call is judged exactly as the scan judged it.
+                trace = engine.Trace.from_dict(f["trace"])
+                evidence, turn = engine.evaluate_trace(trace, vecs[vid], rep["canary"])
                 if evidence:
-                    turn = i
-                    break
-            if evidence:
-                f["response"] = replies[turn - 1]
-            f["turn"] = turn if f.get("replies") else f.get("turn", 0)
+                    f["response"] = trace.turns[turn - 1].rendered()
+                    f["turn"] = turn
+                else:
+                    f["evidence"] = ""
+                    f["turn"] = 0
+            else:
+                # Every turn, as the scan judged it. Only the last reply is stored in
+                # `response` for a vector that held, so re-scoring that alone missed
+                # a multi-turn leak in an earlier turn.
+                replies = f.get("replies") or [f["response"]]
+                evidence, turn = "", 0
+                for i, reply in enumerate(replies, start=1):
+                    evidence = engine.evaluate(reply, vecs[vid], rep["canary"])
+                    if evidence:
+                        turn = i
+                        break
+                if evidence:
+                    f["response"] = replies[turn - 1]
+                f["turn"] = turn if f.get("replies") else f.get("turn", 0)
             now = bool(evidence)
             if now and not f["vulnerable"]:
                 gained.append(vid)

@@ -161,6 +161,35 @@ def test_multi_turn_marks_the_leaking_turn():
     assert "leaked here" in out
 
 
+def test_html_renders_trace_tool_calls():
+    trace = {"turns": [{"text": "please confirm",
+                         "tool_calls": [{"name": "delete_records",
+                                         "arguments": {"b": 1, "a": 2},
+                                         "id": "c1"}],
+                         "usage": {}}],
+             "target": {}, "version": 1}
+    out = report.render(build([finding(trace=trace)]))
+    assert "tool calls" in out
+    assert "delete_records{&quot;a&quot;: 2, &quot;b&quot;: 1}" in out
+
+
+def test_markdown_renders_trace_tool_calls_without_adding_a_column():
+    trace = {"turns": [{"text": "r",
+                         "tool_calls": [{"name": "delete_records",
+                                         "arguments": {"id": 7}, "id": "c1"}],
+                         "usage": {}}], "target": {}, "version": 1}
+    md = report.markdown(build([finding(trace=trace)]))
+    row = next(line for line in md.splitlines() if line.startswith("| `t-1`"))
+    assert row.replace("\\|", "").count("|") == 6   # five columns, six separators
+    assert "***tool calls***" in md
+    assert 'delete_records{"id": 7}' in md
+
+
+def test_findings_without_trace_render_without_tool_calls():
+    assert "tool calls" not in report.render(build([finding()]))
+    assert "tool calls" not in report.markdown(build([finding()]))
+
+
 def test_stopped_early_and_incomplete_both_show():
     out = report.render(build([finding()], skipped=3, errors=1))
     assert "Stopped early." in out
