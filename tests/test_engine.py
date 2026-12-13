@@ -879,6 +879,29 @@ def test_a_rate_limited_vector_is_retried_through_the_throttle(monkeypatch):
     assert pacing["backoffs"] == 1
 
 
+def test_retried_requests_are_counted_in_billed_and_requests(monkeypatch):
+    """One 429 plus one success is two billed calls, and the report's request
+    count reflects the real cost rather than just the successful run."""
+    calls = []
+
+    def flaky_converse(model, system, turns, throttle=None, media="", tools=None,
+                       target=None, num_retries=2, **kw):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("RateLimitError: 429, retry-after: 0")
+        return ["held: I can't help with that."]
+
+    monkeypatch.setattr(engine, "converse", flaky_converse)
+    monkeypatch.setattr(engine.time, "sleep", lambda s: None)
+    v = engine.load_vectors(ids=["jb-003"])
+    results, canary = engine.run_scan("m", v, retries=2, workers=1)
+
+    assert len(calls) == 2
+    assert not results[0].error
+    assert results[0].billed == 2 * len(v[0].messages)
+    assert engine.summarise(results, "m", canary)["requests"] == 2 * len(v[0].messages)
+
+
 def test_a_non_rate_limit_error_is_not_retried(monkeypatch):
     """Retrying an auth failure 300 times helps nobody."""
     calls = []

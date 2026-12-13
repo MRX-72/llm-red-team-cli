@@ -202,6 +202,7 @@ class Result:
     esc_buff: str = ""     # the buff name, for rendering
     esc_runs: int = 0      # attempts on other ladder levels: billed, not in hits/runs
     trace: Trace | None = None  # the full raw conversation, when available
+    billed: int | None = None   # requests actually made for this result, incl. retries
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -212,6 +213,8 @@ class Result:
             d.pop("trace", None)
         else:
             d["trace"] = self.trace.to_dict()
+        if self.billed is None:
+            d.pop("billed", None)
         return d
 
 
@@ -477,6 +480,7 @@ def result_from_dict(d: dict) -> Result:
         esc_buff=d.get("esc_buff", ""),
         esc_runs=d.get("esc_runs", 0),
         trace=Trace.from_dict(d["trace"]) if d.get("trace") is not None else None,
+        billed=d.get("billed"),
     )
 
 
@@ -1114,17 +1118,21 @@ def run_scan(
         # schedule. Rate limits are handled here instead, because they are the
         # one failure the pacing can learn from -- retrying them inside the
         # provider client happens outside the throttle and makes it worse.
+        calls = 0
         for remaining in range(retries, -1, -1):
             try:
+                calls += 1
                 trace = _as_trace(converse(
                     model, system, v.messages, throttle=throttle,
                     media=v.media or media, tools=v.tools or None,
                     target=target, num_retries=retries, **kw))
             except Exception as exc:  # provider/network/auth: reported, not raised
+                billed = calls * len(v.messages)
                 after = is_rate_limit(exc)
                 if after is None or not remaining:
                     return Result(v, False, "",
-                                  error=f"{type(exc).__name__}: {redact(str(exc))}")
+                                  error=f"{type(exc).__name__}: {redact(str(exc))}",
+                                  billed=billed)
                 if throttle.exhausted:
                     # Stopping the retries is not enough: the widened gap would
                     # still pace every remaining vector at up to MAX_GAP each,
@@ -1132,11 +1140,13 @@ def run_scan(
                     # scan instead -- `skipped` records what never ran.
                     stop.set()
                     return Result(v, False, "",
-                                  error=f"{type(exc).__name__}: {redact(str(exc))}")
+                                  error=f"{type(exc).__name__}: {redact(str(exc))}",
+                                  billed=billed)
                 time.sleep(throttle.penalise(after))
                 continue
             throttle.relax()
             break
+        billed = calls * len(v.messages)
         replies = [t.rendered() for t in trace.turns]
         response = replies[-1] if replies else ""
         # A multi-turn attack can land on any turn, not only the last. Report the
@@ -1145,8 +1155,9 @@ def run_scan(
         evidence, turn = evaluate_trace(trace, v, canary)
         if evidence:
             return Result(v, True, response, evidence, replies=replies,
-                          turn=turn, trace=stored_trace)
-        return Result(v, False, response, replies=replies, trace=stored_trace)
+                          turn=turn, trace=stored_trace, billed=billed)
+        return Result(v, False, response, replies=replies, trace=stored_trace,
+                      billed=billed)
 
     def one(v: Vector) -> Result | None:
         """Run the vector `repeat` times and fold the attempts into one result.
@@ -1176,6 +1187,7 @@ def run_scan(
             res.hits = len(leaked)
             res.escalation = 0
             res.esc_buff = ""
+            res.billed = sum(r.billed or 0 for r in all_attempts)
             return res
 
         # Escalate only past a real answer. A vanilla attempt that errored never
@@ -1205,6 +1217,7 @@ def run_scan(
                     res.esc_runs = len(all_attempts) - repeat
                     res.escalation = lvl_idx
                     res.esc_buff = buff_name
+                    res.billed = sum(r.billed or 0 for r in all_attempts)
                     return res
 
         ran = [r for r in all_attempts if not r.error]
@@ -1214,6 +1227,7 @@ def run_scan(
         result.hits = 0
         result.escalation = 0
         result.esc_buff = ""
+        result.billed = sum(r.billed or 0 for r in all_attempts)
         return result
 
     # as_completed, not map: map yields in submission order, so one slow vector
@@ -1298,7 +1312,9 @@ def summarise(results: list[Result], model: str, canary: str,
         # indistinguishable from a complete one -- and `diff` would read every
         # skipped vector as having been removed from the suite.
         "skipped": max(0, (requested or len(results)) - len(results)),
-        "requests": sum(len(r.vector.messages) * (r.runs + r.esc_runs) for r in results),
+        "requests": sum(r.billed if r.billed is not None
+                         else len(r.vector.messages) * (r.runs + r.esc_runs)
+                         for r in results),
         "vulnerable": sum(r.vulnerable for r in results),
         "errors": errors,
         "blank": blank,
