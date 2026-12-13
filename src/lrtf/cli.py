@@ -338,6 +338,28 @@ def scan(
         target = HttpTarget(target_http, model, headers=target_headers,
                             timeout=timeout or 60, options=options)
 
+    if target_path and not target_http:
+        # A callable target never sees provider routing or sampling options;
+        # saying so beats a scan that silently ran with different settings
+        # than the one the report claims. --target-http is exempt: it uses
+        # headers, api_key, timeout and temperature itself.
+        ignored = []
+        if api_base:
+            ignored.append("--api-base")
+        if api_key:
+            ignored.append("--api-key")
+        if header:
+            ignored.append("--header")
+        if max_tokens is not None:
+            ignored.append("--max-tokens")
+        if timeout is not None:
+            ignored.append("--timeout")
+        if temperature != 0.0:
+            ignored.append("--temperature")
+        if ignored and not quiet:
+            console.print(f"[dim]callable target ignores provider options: "
+                          f"{', '.join(ignored)}[/]")
+
     requests = sum(len(v.messages) for v in vectors) * repeat
     if escalate:
         extra_max = buffs_mod.count_extra_requests(vectors, escalate) * repeat

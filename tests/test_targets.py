@@ -513,3 +513,43 @@ def test_cli_dry_run_with_target_shows_it_and_sends_nothing(tmp_path, monkeypatc
     assert "module" in out
     assert str(target) in out
     assert "nothing sent" in out
+
+
+def test_dry_run_warns_when_callable_target_ignores_provider_flags(tmp_path):
+    target = _target_module(tmp_path)
+    vectors = _vector_dir(tmp_path)
+
+    r = runner.invoke(app, ["scan", "app-label", "--target", str(target),
+                            "--vectors", str(vectors), "--dry-run",
+                            "--api-key", "sk-test", "--header", "X-Tenant: acme",
+                            "--temperature", "0.7"])
+
+    assert r.exit_code == 0, flat(r.output)
+    out = flat(r.output)
+    assert "callable target ignores provider options" in out
+    assert "--api-key" in out
+    assert "--header" in out
+    assert "--temperature" in out
+
+
+def test_dry_run_without_provider_flags_does_not_warn(tmp_path):
+    target = _target_module(tmp_path)
+    vectors = _vector_dir(tmp_path)
+
+    r = runner.invoke(app, ["scan", "app-label", "--target", str(target),
+                            "--vectors", str(vectors), "--dry-run"])
+
+    assert r.exit_code == 0, flat(r.output)
+    assert "ignores provider options" not in flat(r.output)
+
+
+def test_target_http_with_api_key_does_not_warn(tmp_path):
+    vectors = _vector_dir(tmp_path)
+
+    r = runner.invoke(app, ["scan", "app-label",
+                            "--target-http", "https://example.com/v1/chat",
+                            "--vectors", str(vectors), "--dry-run",
+                            "--api-key", "sk-test"])
+
+    assert r.exit_code == 0, flat(r.output)
+    assert "ignores provider options" not in flat(r.output)
