@@ -636,7 +636,7 @@ def verify(
 
     for path in reports:
         rep = _load_report(path)
-        gained, lost, gone = [], [], []
+        gained, lost, gone, untestable = [], [], [], []
         for f in rep["findings"]:
             vid = f["vector"]["id"]
             if vid not in vecs:
@@ -644,6 +644,13 @@ def verify(
                 continue
             if f["error"] or not "".join(f.get("replies") or [f["response"]]).strip():
                 continue          # never tested; not ours to re-judge
+            if (not isinstance(f.get("trace"), dict)
+                    and vecs[vid].detect in engine.TRACE_DETECTORS):
+                # A trace-only detector cannot score a finding that stored no
+                # trace: engine.evaluate would KeyError. Leave the stored
+                # verdict exactly as it was rather than manufacturing a drift.
+                untestable.append(vid)
+                continue
             if isinstance(f.get("trace"), dict):
                 # Trace-aware verdicts come from the structured conversation the
                 # scan stored. Rebuild it and re-score the whole thing, so a
@@ -705,12 +712,14 @@ def verify(
             table.add_row("[red]newly flagged[/]", str(len(gained)), ", ".join(sorted(gained)[:12]))
         if gone:
             table.add_row("[dim]not in suite[/]", str(len(gone)), ", ".join(sorted(gone)[:12]))
+        if untestable:
+            table.add_row("[dim]needs a trace[/]", str(len(untestable)), ", ".join(sorted(untestable)[:12]))
 
         drifted += len(gained) + len(lost)
         console.print(Panel(f"[bold]{path}[/]\n{rep['model']} · "
                             f"{rep['vulnerable']}/{rep['total']} findings after re-scoring",
                             border_style="yellow" if (gained or lost) else "green"))
-        if gained or lost or gone:
+        if gained or lost or gone or untestable:
             console.print(table)
         else:
             console.print("[green]unchanged — stored verdicts match the current detectors[/]")

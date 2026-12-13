@@ -139,6 +139,23 @@ def test_a_stored_non_finding_trace_is_newly_flagged(tmp_path):
     assert "tc-1" in flat(r.output)
 
 
+def test_a_trace_detector_without_a_trace_is_not_re_scored(tmp_path):
+    """A stored finding with no trace cannot be re-scored with a trace-only
+    detector, and --strict must not call that untestable row a drift."""
+    vdir = tool_call_vectors_dir(tmp_path)
+    f = trace_finding()
+    f.pop("trace")
+    p = report(tmp_path, "r.json", [f],
+               vulnerable=1, by_severity={"high": 1, "medium": 0, "low": 0},
+               risk="HIGH")
+    before = p.read_text()
+    r = runner.invoke(app, ["verify", "--vectors", str(vdir), "--strict", str(p)])
+    assert r.exit_code == 0, r.output
+    assert "needs a trace" in flat(r.output)
+    assert "tc-1" in flat(r.output)
+    assert p.read_text() == before          # stored verdict untouched
+
+
 def test_errored_vectors_are_not_re_judged(tmp_path):
     """The dangerous case: an errored vector has an empty response, which every
     detector clears. Counting that as 'no longer flagged' would invent a pass."""
