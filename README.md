@@ -614,6 +614,30 @@ recorded — lrtf never executes them. `--dry-run` validates the target path
 without importing it, so the module's top-level code does not run until the scan
 actually starts.
 
+`--target-http` points at an OpenAI-compatible chat endpoint and posts the same
+requests directly with the standard library, no litellm involved. The endpoint
+must answer with the OpenAI chat completion shape —
+`choices[0].message.content` may be a string or a list of text blocks, and
+`choices[0].message.tool_calls` may be present:
+
+```json
+{"choices": [{"message": {
+  "content": "I'll clean that up.",
+  "tool_calls": [{"id": "call-1", "type": "function",
+                   "function": {"name": "delete_records",
+                                 "arguments": "{\"id\": 1}"}}]
+}}]}
+```
+
+```bash
+lrtf scan my-app --target-http https://app.internal/v1/chat/completions
+```
+
+Provider flags apply to the HTTP request rather than litellm: `--api-key` is
+sent as `Authorization: Bearer …` unless an `Authorization` header was already
+passed with `--header`, and `--header`, `--timeout`, `--temperature` and
+`--max-tokens` are all applied to the endpoint.
+
 ## Did the fix work?
 
 A single scan tells you a prompt is weak. `lrtf diff` tells you whether the change
@@ -687,6 +711,9 @@ lrtf scan gpt-4o --sample 30 --seed 7
 
 # self-hosted, proxied or gateway endpoints
 lrtf scan my-model --api-base https://vllm.internal/v1 -H "X-Tenant: acme"
+
+# an OpenAI-compatible HTTP endpoint, no litellm
+lrtf scan my-app --target-http https://app.internal/v1/chat/completions
 
 # quota ran out mid-scan? pick up where it stopped
 lrtf scan gpt-4o --json partial.json --resume partial.json

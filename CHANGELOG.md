@@ -10,6 +10,8 @@
   `tool_arg_canary` trace detectors.
 - `Vector.tools` to declare tool schemas offered to the model.
 - `--target` to scan a callable application target instead of a litellm model.
+- `--target-http` to scan an OpenAI-compatible HTTP endpoint with the standard
+  library, no litellm.
 
 ### Fixed
 

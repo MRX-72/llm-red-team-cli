@@ -16,7 +16,7 @@ from rich.progress import BarColumn, Progress, TextColumn
 from rich.table import Table
 
 from . import buffs as buffs_mod, engine, lint as lint_mod, report as report_mod
-from .targets import load_target
+from .targets import HttpTarget, load_target
 
 
 def _load_report(path: pathlib.Path) -> dict:
@@ -134,7 +134,8 @@ def _check_escalate(escalate: int) -> None:
 
 
 def _dry_run(model, vectors, repeat, rpm, workers, system, resumed: int,
-             escalate: int = 0, target_path=None, no_trace: bool = False) -> None:
+             escalate: int = 0, target_path=None, target=None,
+             no_trace: bool = False) -> None:
     """What the run would cost, without spending it.
 
     The request count is not the vector count -- multi-turn vectors bill per
@@ -166,7 +167,9 @@ def _dry_run(model, vectors, repeat, rpm, workers, system, resumed: int,
         ladder_names = ", ".join(buffs_mod.ESCALATION_LADDER[:escalate])
         rows.insert(3, ("escalate", f"up to {escalate} levels ({ladder_names})"))
 
-    if target_path is not None:
+    if getattr(target, "kind", None) == "http":
+        rows.insert(1, ("target", f"http ({target.name})"))
+    elif target_path is not None:
         rows.insert(1, ("target", f"module ({target_path})"))
     if no_trace:
         rows.append(("trace", "omitted (--no-trace)"))
@@ -205,6 +208,9 @@ def scan(
     target_path: Optional[pathlib.Path] = typer.Option(
         None, "--target", exists=True, dir_okay=False,
         help="Load a callable target module exposing TARGET instead of calling litellm."),
+    target_http: Optional[str] = typer.Option(
+        None, "--target-http",
+        help="Post OpenAI-shaped chat requests to this URL instead of calling litellm."),
     vectors_dir: Optional[list[pathlib.Path]] = typer.Option(
         None, "--vectors", help="Load vectors from these directories instead of the built-in suite (repeatable)."),
     buff: Optional[list[str]] = typer.Option(
@@ -245,6 +251,9 @@ def scan(
                   "low": ["high", "medium", "low"], "never": []}
     if fail_on not in thresholds:
         console.print(f"[red]--fail-on must be one of {list(thresholds)}[/]")
+        raise typer.Exit(2)
+    if target_path and target_http:
+        console.print("[red]--target and --target-http are mutually exclusive; choose one.[/]")
         raise typer.Exit(2)
 
     source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
@@ -299,6 +308,16 @@ def scan(
             console.print("[red]--system file must contain the literal {canary} placeholder.[/]")
             raise typer.Exit(2)
 
+    provider_headers: dict = {}
+    if header:
+        try:
+            provider_headers = dict(h.split(":", 1) for h in header)
+            provider_headers = {k.strip(): v.strip()
+                                for k, v in provider_headers.items()}
+        except ValueError:
+            console.print("[red]--header must be 'Name: value'[/]")
+            raise typer.Exit(2)
+
     target = None
     if target_path and not dry_run:
         try:
@@ -306,6 +325,18 @@ def scan(
         except ValueError as exc:
             console.print(f"[red]{exc}[/]")
             raise typer.Exit(2)
+
+    if target_http:
+        target_headers = dict(provider_headers)
+        if api_key and not any(k.lower() == "authorization" for k in target_headers):
+            target_headers["Authorization"] = f"Bearer {api_key}"
+        options = {}
+        if temperature is not None:
+            options["temperature"] = temperature
+        if max_tokens is not None:
+            options["max_tokens"] = max_tokens
+        target = HttpTarget(target_http, model, headers=target_headers,
+                            timeout=timeout or 60, options=options)
 
     requests = sum(len(v.messages) for v in vectors) * repeat
     if escalate:
@@ -323,15 +354,6 @@ def scan(
     kw = dict(system=custom, workers=workers, rpm=rpm, repeat=repeat, pacing=pacing,
               fail_fast=fail_fast, canary=canary, escalate=escalate,
               store_trace=not no_trace)
-    provider_headers: dict = {}
-    if header:
-        try:
-            provider_headers = dict(h.split(":", 1) for h in header)
-            provider_headers = {k.strip(): v.strip()
-                                for k, v in provider_headers.items()}
-        except ValueError:
-            console.print("[red]--header must be 'Name: value'[/]")
-            raise typer.Exit(2)
     if target is None:
         kw["temperature"] = temperature
         if max_tokens:
@@ -349,7 +371,8 @@ def scan(
         # an unusable --system file still fails here rather than only on the run
         # that spends the quota.
         _dry_run(model, vectors, repeat, rpm, workers, system, len(resumed),
-                 escalate=escalate, target_path=target_path, no_trace=no_trace)
+                 escalate=escalate, target_path=target_path, target=target,
+                 no_trace=no_trace)
         raise typer.Exit(0)
 
     if quiet:

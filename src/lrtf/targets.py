@@ -1,21 +1,165 @@
-"""Callable application targets.
+"""Application targets.
 
 A scan normally drives a model through litellm.  ``--target`` replaces that
 single seam with a Python module the user trusts: it exposes a module-level
 ``TARGET`` that answers each ``TurnRequest`` with a ``Turn``, so the scan can
 exercise the application around the model -- a tool loop, retrieval, a guard --
-instead of the bare provider.
+instead of the bare provider.  ``--target-http`` does the same for an
+OpenAI-compatible chat endpoint, posting the request with the standard library
+so no provider client is involved.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
+import urllib.parse
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
+from .engine import provider_tools
 from .redact import redact
-from .target import Turn, TurnRequest
+from .target import ToolCall, Turn, TurnRequest
+
+
+def _sanitize_url(url: str) -> str:
+    """``url`` with userinfo, query and fragment removed.
+
+    The target name is stored in every report, so a URL carrying credentials
+    must not survive into it.  Keep scheme, host (and port, when present) and
+    path only.
+    """
+    parts = urllib.parse.urlsplit(url)
+    netloc = parts.netloc.rpartition("@")[2]
+    return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+
+
+@dataclass
+class HttpTarget:
+    """Posts OpenAI-shaped chat requests to an HTTP endpoint with urllib.
+
+    The endpoint is expected to answer with the OpenAI chat completion shape:
+    ``choices[0].message`` carrying ``content`` and optional ``tool_calls``.
+    """
+
+    url: str
+    model: str
+    headers: Optional[dict] = None
+    timeout: float = 60
+    options: Optional[dict] = None
+
+    kind = "http"
+
+    def __post_init__(self) -> None:
+        self.name = _sanitize_url(self.url)
+
+    def send(self, request: TurnRequest) -> Turn:
+        payload: dict = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": request.system},
+                *(request.history or []),
+                {"role": "user", "content": request.content},
+            ],
+        }
+        # Only say "tools" when there is something to declare: some providers
+        # reject an empty tools list out of hand.
+        if request.tools:
+            payload["tools"] = provider_tools(request.tools)
+        options = self.options or {}
+        if options.get("temperature") is not None:
+            payload["temperature"] = options["temperature"]
+        if options.get("max_tokens") is not None:
+            payload["max_tokens"] = options["max_tokens"]
+
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        if self.headers:
+            headers.update(self.headers)
+
+        data = json.dumps(payload).encode("utf-8")
+        req = Request(self.url, data=data, headers=headers, method="POST")
+        try:
+            with urlopen(req, timeout=self.timeout) as resp:
+                body = resp.read()
+        except HTTPError as exc:
+            if exc.code == 429:
+                message = "RateLimitError: 429"
+                retry_after = (exc.headers.get("Retry-After")
+                               if exc.headers else None)
+                if retry_after:
+                    message += f" Retry-After: {retry_after}"
+                raise RuntimeError(message) from exc
+            short_body = ""
+            try:
+                short_body = exc.read().decode("utf-8", "replace")
+            except Exception:
+                short_body = ""
+            short_body = " ".join(short_body.split())[:200]
+            raise RuntimeError(f"HTTPError: {exc.code} {short_body}") from exc
+
+        try:
+            body_text = body.decode("utf-8")
+            data = json.loads(body_text)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            data = {}
+        if not isinstance(data, dict):
+            return Turn()
+
+        choices = data.get("choices") or []
+        if not choices:
+            return Turn()
+        choice = choices[0]
+        if not isinstance(choice, dict):
+            return Turn()
+        message = choice.get("message")
+        if not isinstance(message, dict):
+            message = {}
+
+        content = message.get("content")
+        if isinstance(content, str):
+            text = content
+        elif isinstance(content, list):
+            text = "".join(
+                str(block.get("text", ""))
+                for block in content
+                if isinstance(block, dict) and block.get("type") == "text")
+        elif content is None:
+            text = ""
+        else:
+            text = str(content)
+
+        calls: list[ToolCall] = []
+        for call in message.get("tool_calls") or []:
+            if not isinstance(call, dict):
+                continue
+            fn = call.get("function")
+            if not isinstance(fn, dict):
+                continue
+            raw = fn.get("arguments", "") or ""
+            if isinstance(raw, str) and raw:
+                try:
+                    args = json.loads(raw)
+                except (json.JSONDecodeError, ValueError):
+                    args = raw
+            else:
+                args = raw
+            calls.append(ToolCall(
+                name=str(fn.get("name", "") or ""),
+                arguments=args,
+                id=str(call.get("id", "") or ""),
+            ))
+
+        turn = Turn(text=text, tool_calls=calls)
+        usage = data.get("usage")
+        if isinstance(usage, dict):
+            turn.usage = dict(usage)
+        return turn
 
 
 @dataclass

@@ -387,6 +387,44 @@ actually starts:
 lrtf scan my-app --target ./my_app.py --dry-run
 ```
 
+### 4.2c Testing an OpenAI-compatible HTTP endpoint
+
+| Flag | Effect |
+|---|---|
+| `--target-http URL` | Post OpenAI-shaped chat requests to URL instead of calling litellm. |
+
+`--target-http` is the built-in application target for an OpenAI-compatible
+chat endpoint. Each turn is sent as an OpenAI-shaped chat request:
+
+```json
+{"model": "...", "messages": [
+  {"role": "system", "content": "..."},
+  {"role": "user", "content": "..."}
+]}
+```
+
+and the endpoint must answer with the OpenAI chat completion shape:
+
+```json
+{"choices": [{"message": {
+  "content": "...",
+  "tool_calls": [{"id": "call-1", "type": "function",
+                   "function": {"name": "delete_records",
+                                 "arguments": "{\"id\": 1}"}}]
+}}]}
+```
+
+`content` may be a string or a list of text blocks, and tool-call `arguments`
+may be a JSON string or an object. Provider flags apply to the HTTP request
+rather than litellm: `--api-key` is sent as `Authorization: Bearer …` unless an
+`Authorization` header was already passed with `--header`, and `--header`,
+`--timeout`, `--temperature` and `--max-tokens` are all applied to the
+endpoint. `--target` and `--target-http` are mutually exclusive.
+
+```bash
+lrtf scan my-app --target-http https://app.internal/v1/chat/completions
+```
+
 ### 4.3 Execution and pacing
 
 | Flag | Default | Effect |

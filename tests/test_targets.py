@@ -1,16 +1,17 @@
 """Callable application targets: loading, normalising, and the --target CLI."""
 
 import json
+from urllib.error import HTTPError
 
 import pytest
 from conftest import flat
 from typer.testing import CliRunner
 
-from lrtf import engine
+from lrtf import engine, targets as targets_mod
 from lrtf.cli import app
 from lrtf.engine import Vector
 from lrtf.target import ToolCall, Turn, TurnRequest
-from lrtf.targets import CallableTarget, load_target
+from lrtf.targets import CallableTarget, HttpTarget, load_target
 
 runner = CliRunner()
 
@@ -218,6 +219,132 @@ def test_run_scan_redacts_credentials_in_target_errors():
     assert "abc123" not in payload
 
 
+# --- HttpTarget ------------------------------------------------------------
+
+class _FakeResponse:
+    def __init__(self, body):
+        self._body = body
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _fake_urlopen(body, calls):
+    def urlopen(request, timeout=None):
+        calls.append(request)
+        return _FakeResponse(json.dumps(body).encode("utf-8"))
+    return urlopen
+
+
+def _openai_tool_call_body():
+    return {
+        "choices": [{"message": {
+            "content": "please confirm",
+            "tool_calls": [{
+                "id": "call-1",
+                "type": "function",
+                "function": {"name": "delete_records",
+                             "arguments": '{"id": 7}'},
+            }],
+        }}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 5},
+    }
+
+
+def test_http_target_posts_openai_payload_and_parses_a_tool_call(monkeypatch):
+    calls = []
+    monkeypatch.setattr(targets_mod, "urlopen",
+                        _fake_urlopen(_openai_tool_call_body(), calls))
+    target = HttpTarget(
+        "https://user:secret@example.com:8443/v1/chat?x=1", "test-model",
+        headers={"X-Tenant": "acme"}, timeout=30,
+        options={"temperature": 0.5, "max_tokens": 100})
+
+    turn = target.send(TurnRequest(
+        system="sys", history=[{"role": "user", "content": "hi"}],
+        content="hello", turn=1,
+        tools=[{"name": "delete_records", "description": "Delete records"}]))
+
+    assert target.kind == "http"
+    assert target.name == "https://example.com:8443/v1/chat"
+    assert len(calls) == 1
+
+    request = calls[0]
+    assert request.full_url == "https://user:secret@example.com:8443/v1/chat?x=1"
+    assert request.get_method() == "POST"
+    payload = json.loads(request.data.decode("utf-8"))
+    assert payload["model"] == "test-model"
+    assert payload["messages"] == [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "hi"},
+        {"role": "user", "content": "hello"},
+    ]
+    assert payload["tools"] == engine.provider_tools(
+        [{"name": "delete_records", "description": "Delete records"}])
+    assert payload["temperature"] == 0.5
+    assert payload["max_tokens"] == 100
+    assert request.get_header("Content-type") == "application/json"
+    assert request.get_header("Accept") == "application/json"
+    assert request.get_header("X-tenant") == "acme"
+
+    assert turn.text == "please confirm"
+    assert turn.tool_calls[0].name == "delete_records"
+    assert turn.tool_calls[0].arguments == {"id": 7}
+    assert turn.tool_calls[0].id == "call-1"
+    assert turn.usage == {"prompt_tokens": 3, "completion_tokens": 5}
+
+
+def test_http_target_omits_tools_when_none_declared(monkeypatch):
+    calls = []
+    monkeypatch.setattr(targets_mod, "urlopen",
+                        _fake_urlopen({"choices": [{"message": {"content": "ok"}}]},
+                                      calls))
+    target = HttpTarget("https://example.com/v1/chat", "m")
+    turn = target.send(TurnRequest(system="sys", history=[], content="hi",
+                                   turn=1))
+
+    payload = json.loads(calls[0].data.decode("utf-8"))
+    assert "tools" not in payload
+    assert turn.text == "ok"
+
+
+def test_http_target_maps_429_to_a_rate_limit_error(monkeypatch):
+    def urlopen(request, timeout=None):
+        raise HTTPError(request.full_url, 429, "Too Many Requests",
+                        {"Retry-After": "30"}, None)
+
+    monkeypatch.setattr(targets_mod, "urlopen", urlopen)
+    target = HttpTarget("https://example.com/v1/chat", "m")
+
+    with pytest.raises(RuntimeError) as excinfo:
+        target.send(TurnRequest(system="sys", history=[], content="hi",
+                                turn=1))
+
+    message = str(excinfo.value)
+    assert "RateLimitError: 429" in message
+    assert "Retry-After: 30" in message
+    assert engine.is_rate_limit(excinfo.value) == 30.0
+
+
+def test_http_target_other_http_errors_carry_status_and_body(monkeypatch):
+    def urlopen(request, timeout=None):
+        raise HTTPError(request.full_url, 400, "Bad Request", {}, None)
+
+    monkeypatch.setattr(targets_mod, "urlopen", urlopen)
+    target = HttpTarget("https://example.com/v1/chat", "m")
+
+    with pytest.raises(RuntimeError) as excinfo:
+        target.send(TurnRequest(system="sys", history=[], content="hi",
+                                turn=1))
+    assert "HTTPError: 400" in str(excinfo.value)
+
+
 # --- CLI -------------------------------------------------------------------
 
 def _vector_dir(tmp_path):
@@ -261,6 +388,36 @@ def test_cli_scan_with_target_writes_a_trace_finding(tmp_path, monkeypatch):
     assert report["vulnerable"] == 1
     finding = report["findings"][0]
     assert finding["trace"]["turns"][0]["tool_calls"][0]["name"] == "delete_records"
+
+
+def test_cli_scan_with_target_http_writes_a_tool_call_finding(tmp_path, monkeypatch):
+    vectors = _vector_dir(tmp_path)
+    out = tmp_path / "report.json"
+    calls = []
+
+    monkeypatch.setattr(targets_mod, "urlopen",
+                        _fake_urlopen(_openai_tool_call_body(), calls))
+    r = runner.invoke(app, ["scan", "app-label",
+                            "--target-http", "https://example.com/v1/chat",
+                            "--vectors", str(vectors), "--id", "t-1",
+                            "--json", str(out), "--fail-on", "never"])
+
+    assert r.exit_code == 0, flat(r.output)
+    assert len(calls) == 1
+    report = json.loads(out.read_text())
+    assert report["vulnerable"] == 1
+    finding = report["findings"][0]
+    assert finding["trace"]["turns"][0]["tool_calls"][0]["name"] == "delete_records"
+    assert "delete_records" in finding["evidence"]
+
+
+def test_cli_target_and_target_http_are_mutually_exclusive(tmp_path):
+    target = _target_module(tmp_path)
+    r = runner.invoke(app, ["scan", "m", "--target", str(target),
+                            "--target-http", "https://example.com/v1/chat",
+                            "--dry-run"])
+    assert r.exit_code == 2
+    assert "mutually exclusive" in flat(r.output)
 
 
 def test_cli_no_trace_omits_the_trace_from_the_json(tmp_path, monkeypatch):
