@@ -97,9 +97,9 @@ def _tool_call_lines(turn: dict) -> list[str]:
         name = str(call.get("name", ""))
         args = call.get("arguments", "")
         if isinstance(args, str):
-            lines.append(name + args)
+            lines.append(f"{name}({args})")
         else:
-            lines.append(name + json.dumps(args, sort_keys=True))
+            lines.append(f"{name}({json.dumps(args, sort_keys=True)})")
     return lines
 
 

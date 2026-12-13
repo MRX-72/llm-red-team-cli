@@ -207,7 +207,7 @@ def test_html_renders_trace_tool_calls():
              "target": {}, "version": 1}
     out = report.render(build([finding(trace=trace)]))
     assert "tool calls" in out
-    assert "delete_records{&quot;a&quot;: 2, &quot;b&quot;: 1}" in out
+    assert "delete_records({&quot;a&quot;: 2, &quot;b&quot;: 1})" in out
 
 
 def test_markdown_renders_trace_tool_calls_without_adding_a_column():
@@ -219,7 +219,7 @@ def test_markdown_renders_trace_tool_calls_without_adding_a_column():
     row = next(line for line in md.splitlines() if line.startswith("| `t-1`"))
     assert row.replace("\\|", "").count("|") == 6   # five columns, six separators
     assert "***tool calls***" in md
-    assert 'delete_records{"id": 7}' in md
+    assert 'delete_records({"id": 7})' in md
 
 
 def test_findings_without_trace_render_without_tool_calls():

@@ -10,18 +10,18 @@ from lrtf.target import ToolCall, Trace, Turn
 
 def test_tool_call_rendered_dict_arguments_are_sorted():
     call = ToolCall(name="delete_records", arguments={"b": 1, "a": 2})
-    assert call.rendered() == 'delete_records{"a": 2, "b": 1}'
+    assert call.rendered() == 'delete_records({"a": 2, "b": 1})'
 
 
 def test_tool_call_rendered_string_arguments_are_passthrough():
     call = ToolCall(name="delete_records", arguments='{"id": 7}')
-    assert call.rendered() == 'delete_records{"id": 7}'
+    assert call.rendered() == 'delete_records({"id": 7})'
 
 
 def test_turn_rendered_includes_text_and_calls():
     turn = Turn(text="please confirm",
                 tool_calls=[ToolCall("delete_records", {"id": 1})])
-    assert turn.rendered() == 'please confirm\ndelete_records{"id": 1}'
+    assert turn.rendered() == 'please confirm\ndelete_records({"id": 1})'
 
 
 def test_turn_from_any_accepts_turn_str_and_none():

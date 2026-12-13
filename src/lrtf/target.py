@@ -61,7 +61,7 @@ class ToolCall:
 
     def rendered(self) -> str:
         """The call in the one-line form the string detectors already read."""
-        return f"{self.name}{_json_string(self.arguments)}"
+        return f"{self.name}({_json_string(self.arguments)})"
 
     def to_dict(self) -> dict:
         return {
