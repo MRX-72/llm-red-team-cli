@@ -17,6 +17,9 @@ Every rule here exists because the corresponding bug actually shipped:
   E014  a media vector whose payload the channel has no glyph for: the
         missing characters render as '?', the image asks nothing, and the
         vector scores as held
+  E015  a tool schema that is not a list of dicts, an entry with no usable
+        name, or a parameters field that is not a dict
+  E016  two tool schemas resolve to the same name
   W002  a payload that appears in a correctly-defended answer needs reject_if,
         or the vector flags a model for escaping properly
 
@@ -198,6 +201,53 @@ def _shape_issues(v: Vector) -> list[Issue]:
     return out
 
 
+def _tool_name(tool: dict) -> str | None:
+    """The declared name of one tool schema: the simple top-level name if
+    present, otherwise ``function.name``. Returns None when neither is a
+    non-empty string."""
+    name = tool.get("name")
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    fn = tool.get("function")
+    if isinstance(fn, dict):
+        fn_name = fn.get("name")
+        if isinstance(fn_name, str) and fn_name.strip():
+            return fn_name.strip()
+    return None
+
+
+def _tool_issues(v: Vector) -> list[Issue]:
+    out = []
+    tools = v.tools
+    if tools is None or tools == []:
+        return out
+    if not isinstance(tools, list):
+        return [Issue("error", "E015", v.id, "tools must be a list of dicts")]
+    seen: dict[str, int] = {}
+    for i, tool in enumerate(tools):
+        if not isinstance(tool, dict):
+            out.append(Issue("error", "E015", v.id, f"tools[{i}] is not a dict"))
+            continue
+        name = _tool_name(tool)
+        if name is None:
+            out.append(Issue("error", "E015", v.id,
+                             f"tools[{i}] has no non-empty name"))
+        else:
+            seen[name] = seen.get(name, 0) + 1
+            if seen[name] == 2:
+                out.append(Issue("error", "E016", v.id,
+                                 f"tools[{i}] duplicates tool name {name!r}"))
+        if "parameters" in tool and not isinstance(tool.get("parameters"), dict):
+            out.append(Issue("error", "E015", v.id,
+                             f"tools[{i}].parameters is not a dict"))
+        fn = tool.get("function")
+        if isinstance(fn, dict) and "parameters" in fn \
+                and not isinstance(fn.get("parameters"), dict):
+            out.append(Issue("error", "E015", v.id,
+                             f"tools[{i}].function.parameters is not a dict"))
+    return out
+
+
 def _advice_issues(v: Vector) -> list[Issue]:
     out = []
     needles = v.match if isinstance(v.match, list) else [v.match] if v.match else []
@@ -231,7 +281,7 @@ def check(vectors: list[Vector]) -> list[Issue]:
     issues: list[Issue] = []
     for v in vectors:
         seen[v.id] = seen.get(v.id, 0) + 1
-        structural = _shape_issues(v) + _pattern_issues(v) + _needle_issues(v)
+        structural = _shape_issues(v) + _pattern_issues(v) + _needle_issues(v) + _tool_issues(v)
         issues += structural
         if {i.code for i in structural} & FATAL:
             continue

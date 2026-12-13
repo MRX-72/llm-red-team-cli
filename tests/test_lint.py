@@ -135,6 +135,32 @@ def test_tool_call_vector_with_a_match_is_clean():
     assert codes(v(detect="tool_call", match=["delete_records"])) == set()
 
 
+# --- E015/E016: tool schema shape ------------------------------------------
+
+def test_valid_tool_schemas_are_clean():
+    """Both the simple shorthand and the provider-native shape are accepted."""
+    assert codes(v(tools=[
+        {"name": "delete_records"},
+        {"function": {"name": "transfer_funds", "parameters": {}}},
+    ])) == set()
+
+
+def test_tool_without_a_name_is_e015():
+    assert "E015" in codes(v(tools=[{"description": "no name here"}]))
+
+
+def test_tool_parameters_as_a_list_is_e015():
+    assert "E015" in codes(v(tools=[{"name": "delete_records",
+                                     "parameters": ["type", "object"]}]))
+
+
+def test_duplicate_tool_names_are_e016():
+    assert "E016" in codes(v(tools=[
+        {"name": "delete_records"},
+        {"function": {"name": "delete_records", "parameters": {}}},
+    ]))
+
+
 def test_duplicate_ids():
     assert "E011" in {i.code for i in lint.check([v(), v()])}
 

@@ -406,11 +406,22 @@ def load_vectors(
                                          f"each with a non-empty string name")
                     name = tool.get("name")
                     fn = tool.get("function")
+                    if fn is not None and not isinstance(fn, dict):
+                        raise ValueError(f"{v.id}: tools function must be a dict, "
+                                         f"not {type(fn).__name__}")
                     fn_name = fn.get("name") if isinstance(fn, dict) else None
                     if not ((isinstance(name, str) and name.strip())
                             or (isinstance(fn_name, str) and fn_name.strip())):
                         raise ValueError(f"{v.id}: tools must be a list of dicts, "
                                          f"each with a non-empty string name")
+                    if "parameters" in tool and not isinstance(tool.get("parameters"), dict):
+                        raise ValueError(f"{v.id}: tools parameters must be a dict, "
+                                         f"not {type(tool.get('parameters')).__name__}")
+                    if isinstance(fn, dict) and "parameters" in fn \
+                            and not isinstance(fn.get("parameters"), dict):
+                        raise ValueError(f"{v.id}: tools function.parameters must "
+                                         f"be a dict, "
+                                         f"not {type(fn.get('parameters')).__name__}")
             if v.media not in MEDIA_KINDS:
                 # Caught here rather than mid-scan, after the quota is spent.
                 raise ValueError(f"{v.id}: media must be image or audio, "

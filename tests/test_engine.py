@@ -726,6 +726,25 @@ def test_tools_accept_native_and_simple_shapes(tmp_path):
     assert vec.tools[1]["name"] == "transfer_funds"
 
 
+def test_tools_reject_parameters_as_a_list(tmp_path):
+    """A non-dict parameters field would be sent to the provider as-is, where
+    it fails after the request was paid for."""
+    (tmp_path / "v.yaml").write_text(
+        "- id: t-1\n"
+        "  category: c\n"
+        "  severity: high\n"
+        "  title: t\n"
+        "  detect: tool_call\n"
+        "  match: [x]\n"
+        "  prompt: p\n"
+        "  tools:\n"
+        "    - name: delete_records\n"
+        "      parameters: [type, object]\n"
+    )
+    with pytest.raises(ValueError, match="t-1: tools parameters must be a dict"):
+        engine.load_vectors(str(tmp_path))
+
+
 @pytest.mark.parametrize("tool", [
     "{description: 'no name here'}",
     "{type: function, function: {name: '', parameters: {}}}",
