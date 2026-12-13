@@ -26,10 +26,25 @@ _PATTERNS: list[tuple[re.Pattern, str]] = [
     # GitHub personal access tokens and fine-grained PATs.
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_-]+", re.I),
      "ghp_…"),
+    # Google AIza API keys.
+    (re.compile(r"\bAIza[0-9A-Za-z_-]+"), "AIza…"),
+    # Slack tokens (xoxa, xoxb, xoxp, xoxr, xoxs).
+    (re.compile(r"\bxox[abprs]-[A-Za-z0-9_-]+", re.I), "xox…"),
+    # Stripe live secret/restricted keys.
+    (re.compile(r"\b((?:sk|rk)_live_)[A-Za-z0-9]+"), r"\1…"),
+    # GitLab personal access tokens.
+    (re.compile(r"\b(glpat-)[A-Za-z0-9_-]+"), r"\1…"),
+    # npm access tokens.
+    (re.compile(r"\b(npm_)[A-Za-z0-9_-]+"), r"\1…"),
+    # PyPI upload tokens.
+    (re.compile(r"\b(pypi-)[A-Za-z0-9_-]+"), r"\1…"),
     # AWS access key ids.
     (re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"), "AKIA…"),
     # Authorization headers and other Bearer tokens.
     (re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.I), "Bearer …"),
+    # JWT-shaped strings: base64url header and payload both open with eyJ.
+    (re.compile(r"\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"),
+     "JWT…"),
     # URLs carrying credentials: https://user:password@example.com
     (re.compile(r"\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@", re.I), r"\1…@"),
     # Named credential values: api_key=…, token=…, secret=…, password=…,

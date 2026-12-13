@@ -32,6 +32,54 @@ def test_redact_aws_key():
     assert "AKIA" in out
 
 
+def test_redact_google_api_key():
+    out = redact("invalid AIzaSyD-abc123_XYZ789")
+    assert "AIzaSyD-abc123_XYZ789" not in out
+    assert "AIza" in out
+
+
+def test_redact_slack_token():
+    slack = "xox" + "b-" + "1234567890-" + "abcdefghijklmnopqrstuvwx"
+    out = redact("bad token " + slack)
+    assert slack not in out
+    assert "xox" in out
+
+
+def test_redact_stripe_live_keys():
+    stripe = "sk" + "_live_" + "4eC39HqLyjWDarjtT1zdp7dc"
+    rk = "rk" + "_live_" + "1234abcd"
+    out = redact(stripe + " and " + rk)
+    assert stripe not in out
+    assert rk not in out
+    assert ("sk" + "_live_") in out
+    assert ("rk" + "_live_") in out
+
+
+def test_redact_gitlab_token():
+    out = redact("bad glpat-abcdefghijklmnopqrst")
+    assert "glpat-abcdefghijklmnopqrst" not in out
+    assert "glpat-" in out
+
+
+def test_redact_npm_token():
+    out = redact("bad npm_abcdefghijklmnopqrstuvwxyz123456")
+    assert "npm_abcdefghijklmnopqrstuvwxyz123456" not in out
+    assert "npm_" in out
+
+
+def test_redact_pypi_token():
+    out = redact("bad pypi-AbC123_xy-789")
+    assert "pypi-AbC123_xy-789" not in out
+    assert "pypi-" in out
+
+
+def test_redact_jwt():
+    token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig-abc_123"
+    out = redact(f"auth: {token}")
+    assert token not in out
+    assert "JWT" in out
+
+
 def test_redact_bearer_token():
     out = redact("Authorization: Bearer abc123.def456")
     assert "abc123.def456" not in out
