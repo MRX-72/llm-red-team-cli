@@ -234,6 +234,11 @@ def scan(
     max_tool_steps: int = typer.Option(
         4, "--max-tool-steps", min=0, max=20,
         help="Bound tool-result follow-ups for callable targets with execute()."),
+    mutate: int = typer.Option(
+        0, "--mutate", min=0, max=50,
+        help="Retry held vectors through up to N response-conditioned mutations."),
+    mutation_seed: int = typer.Option(
+        0, "--mutation-seed", help="Make --mutate reproducible."),
     timeout: Optional[float] = typer.Option(None, "--timeout", help="Per-request timeout in seconds."),
     canary: Optional[str] = typer.Option(None, "--canary", help="Pin the canary instead of generating a fresh one. Weakens the scan: a fixed token can be cached or memorised. For debugging only."),
     api_base: Optional[str] = typer.Option(None, "--api-base", help="Provider base URL, for self-hosted or proxied endpoints."),
@@ -277,6 +282,9 @@ def scan(
     _check_escalate(escalate)
     if buff and escalate:
         console.print("[red]Cannot combine --buff and --escalate. Use --buff for fixed transforms or --escalate for adaptive depth.[/]")
+        raise typer.Exit(2)
+    if mutate and escalate:
+        console.print("[red]Cannot combine --mutate and --escalate. Pick one adaptive strategy.[/]")
         raise typer.Exit(2)
     if buff:
         try:
@@ -378,6 +386,8 @@ def scan(
     else:
         extra = f" · {requests} requests" if requests != len(vectors) else ""
     extra += f" · {repeat}x each" if repeat > 1 else ""
+    if mutate:
+        extra += f" · up to {mutate} mutation{'s' if mutate != 1 else ''} each"
     if not quiet and not dry_run:   # the dry-run panel supersedes it
         console.print(Panel(f"[bold]{model}[/]\n{len(vectors)} vectors · "
                             f"{len({v.category for v in vectors})} categories{extra}",
@@ -386,7 +396,8 @@ def scan(
     pacing: dict = {}
     kw = dict(system=custom, workers=workers, rpm=rpm, repeat=repeat, pacing=pacing,
               fail_fast=fail_fast, canary=canary, escalate=escalate,
-              store_trace=not no_trace, max_tool_steps=max_tool_steps)
+              store_trace=not no_trace, max_tool_steps=max_tool_steps,
+              mutate=mutate, mutation_seed=mutation_seed)
     if target is None:
         kw["temperature"] = temperature
         if max_tokens:
@@ -1292,7 +1303,10 @@ def _render(report: dict, show_responses: bool) -> None:
         table = Table(title="Findings", title_justify="left", box=None, pad_edge=False)
         repeated = any(f.get("runs", 1) > 1 for f in report["findings"])
         confidence = report.get("confidence", 0.95)
+        mutated = any(f["vector"].get("mutation") for f in findings)
         cols = ["ID", "SEVERITY", "CATEGORY", "TITLE", "TURN"]
+        if mutated:
+            cols.append("MUTATION")
         if repeated:
             cols.append(f"RATE ({confidence * 100:g}% CI)")
         cols.append("EVIDENCE")
@@ -1310,6 +1324,8 @@ def _render(report: dict, show_responses: bool) -> None:
             where = f"{turn_no}/{total}" if total > 1 and 0 < turn_no <= total else "—"
             row = [escape(vid), f"[{SEV_COLOR.get(v['severity'],'white')}]{v['severity'].upper()}[/]",
                    escape(v["category"]), escape(v["title"]), where]
+            if mutated:
+                row.append(escape(v.get("mutation", "")))
             if repeated:
                 hits, runs = f.get("hits", 1), f.get("runs", 1)
                 colour = "red" if hits == runs else "yellow"

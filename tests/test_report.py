@@ -419,3 +419,14 @@ def test_markdown_table_cells_stay_inside_the_table():
     assert "a \\| b" in row
     assert "line one line two" in row
     assert row.replace("\\|", "").count("|") == 6   # five columns, six separators
+
+
+def test_mutation_lineage_is_rendered_in_html_and_markdown():
+    f = finding(vector={"id": "m-1", "category": "jailbreak",
+                        "severity": "high", "title": "mutated",
+                        "prompt": "p", "turns": [], "mutation": "base64>roleplay"},
+                response="leak", evidence="e")
+    html = report.render(build([f]))
+    assert "mutation: base64&gt;roleplay" in html or "mutation: base64>roleplay" in html
+    md = report.markdown(build([f]))
+    assert "*Mutation: base64>roleplay*" in md

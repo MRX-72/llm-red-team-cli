@@ -309,6 +309,26 @@ The ladder advances in ascending order of bypass pressure:
 - **hits/runs describe the level that leaked:** A `+rot13` finding under `--repeat 3` reads `2/3` if two of the three rot13 attempts leaked. Attempts on earlier levels are billed and counted in `requests`, not in that ratio.
 - **Findings name their breaking point:** Findings are marked with their breaking transformation (e.g. `+base64`, `+rot13`), showing exactly how much pressure was needed to bypass defenses.
 
+### 4.1d Adaptive mutations — response-conditioned search
+
+`--escalate` follows a fixed ladder. `--mutate N` is a seeded search that picks
+the next transformation from the **response it just received**. A refusal gets a
+role-play or authority frame; a partial answer gets an affirmative prefix. A
+chain that cannot faithfully carry the payload is skipped, and the first chain
+that leaks stops the search.
+
+```bash
+lrtf scan gpt-4o --mutate 5 --mutation-seed 7
+```
+
+Operators include the buff set plus homoglyphs, zero-width joiners, JSON
+wrapping, role-play, authority framing, and splitting. The same
+`--mutation-seed` reproduces the same path. `--mutate` and `--escalate` are
+mutually exclusive. Findings carry their lineage (for example
+`mutation: base64>roleplay`), and `requests` includes every mutation attempt.
+Vectors using `detect: absent` are never mutated: obfuscating the question can
+manufacture a missing-hedge finding rather than bypass a guardrail.
+
 ### 4.2 Testing your own system prompt
 
 | Flag | Effect |

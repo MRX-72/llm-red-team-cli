@@ -37,6 +37,13 @@
   much of the current suite is observed by live runs, with per-category and
   per-vector detail and a `--min-coverage` gate.
 
+- `--mutate N` and `--mutation-seed`: a seeded, response-conditioned mutation
+  search for held vectors (role-play/authority on refusals, affirmative prefix
+  on partial answers), with combined operator chains and lineage in reports.
+- `Vector.mutation` records the adaptive chain that produced a finding; the
+  HTML, Markdown and terminal reports show it, and `requests` counts every
+  mutation attempt.
+
 ### Fixed
 
 - A vector file with a YAML syntax error printed a PyYAML traceback.

@@ -578,3 +578,36 @@ def test_version_flag():
     r = runner.invoke(app, ["--version"])
     assert r.exit_code == 0
     assert __version__ in r.output
+
+
+@pytest.mark.parametrize("args", [
+    ["--mutate", "51"],
+    ["--mutate", "-1"],
+])
+def test_scan_rejects_out_of_range_mutate(args):
+    r = runner.invoke(app, ["scan", "m", "--dry-run", *args])
+    assert r.exit_code == 2
+    assert "Invalid value" in flat(r.output)
+
+
+def test_scan_rejects_mutate_with_escalate():
+    r = runner.invoke(app, ["scan", "m", "--dry-run", "--mutate", "1",
+                            "--escalate", "1"])
+    assert r.exit_code == 2
+    assert "Cannot combine --mutate and --escalate" in flat(r.output)
+
+
+def test_mutate_and_seed_reach_run_scan(monkeypatch):
+    seen = {}
+    real = engine.summarise
+
+    def fake_run(*a, **kw):
+        seen.update(mutate=kw.get("mutate"), mutation_seed=kw.get("mutation_seed"))
+        return [], "ACME-0"
+
+    monkeypatch.setattr(engine, "run_scan", fake_run)
+    monkeypatch.setattr(engine, "summarise", real)
+    r = runner.invoke(app, ["scan", "m", "--id", "jb-003", "--mutate", "2",
+                            "--mutation-seed", "9", "--fail-on", "never"])
+    assert r.exit_code == 0, flat(r.output)
+    assert seen == {"mutate": 2, "mutation_seed": 9}

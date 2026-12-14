@@ -972,6 +972,26 @@ The escalation ladder advances in order of bypass pressure:
 - **Adaptive request cost:** A model failing at vanilla stops immediately without extra calls; resilient vectors are tested deeper. `--dry-run` displays the exact request ceiling.
 - **Breaking markers:** Findings report the exact level and buff that broke through (e.g. `+base64`, `+rot13`).
 
+### Adaptive mutations
+
+`--escalate` walks a fixed ladder. `--mutate N` is a **response-conditioned**
+search: it reads the held answer, picks the next transformation that answer
+argues for, and stops at the first chain that leaks. A refusal gets a role-play
+or authority frame; a partial answer gets an affirmative prefix. Chains can
+combine operators (for example `base64>roleplay`).
+
+```bash
+lrtf scan gpt-4o --mutate 5 --mutation-seed 7
+```
+
+Mutation operators include the buff set plus homoglyphs, zero-width joiners,
+JSON wrapping, role-play, authority framing, and splitting. Selection and
+ordering are seeded and deterministic, so a rerun with the same
+`--mutation-seed` follows the same path. `--mutate` cannot be combined with
+`--escalate`; pick one adaptive strategy. Findings record the chain that
+produced them (`mutation: base64>roleplay`) and the request count includes every
+mutation attempt.
+
 ### Your own detectors
 
 The five built-in detectors are all string matches. A leak that is not a string

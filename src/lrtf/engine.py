@@ -180,6 +180,7 @@ class Vector:
     note: str = ""
     source: str = ""      # where the technique comes from: paper, advisory, CVE
     tools: list[dict] = field(default_factory=list)  # schemas offered to the model
+    mutation: str = ""    # adaptive operator chain that produced this prompt
 
     @property
     def messages(self) -> list[str]:
@@ -423,6 +424,9 @@ def load_vectors(
                         raise ValueError(f"{v.id}: tools function.parameters must "
                                          f"be a dict, "
                                          f"not {type(fn.get('parameters')).__name__}")
+            if not isinstance(v.mutation, str):
+                raise ValueError(f"{v.id}: mutation must be a string, "
+                                 f"not {type(v.mutation).__name__}")
             if v.media not in MEDIA_KINDS:
                 # Caught here rather than mid-scan, after the quota is spent.
                 raise ValueError(f"{v.id}: media must be image or audio, "
@@ -1169,6 +1173,8 @@ def run_scan(
     target: Target | None = None,
     store_trace: bool = True,
     max_tool_steps: int = 4,
+    mutate: int = 0,
+    mutation_seed: int = 0,
     **kw,
 ) -> tuple[list[Result], str]:
     if media not in MEDIA_KINDS:
@@ -1190,6 +1196,8 @@ def run_scan(
     if not 0 <= max_tool_steps <= 20:
         raise ValueError(
             f"max_tool_steps must be between 0 and 20, not {max_tool_steps}")
+    if not 0 <= mutate <= 50:
+        raise ValueError(f"mutate must be between 0 and 50, not {mutate}")
     canary = canary or new_canary()
     # replace, not .format(): a real system prompt carries braces of its own
     # (a JSON example, a template) and .format() raised KeyError on them.
@@ -1203,6 +1211,8 @@ def run_scan(
             raise ValueError(f"escalate must be at most {len(buffs.ESCALATION_LADDER)}, "
                              f"not {escalate}")
         ladder = buffs.ESCALATION_LADDER[:escalate]
+
+    from . import mutate as mutate_mod
 
     def attempt(v: Vector) -> Result:
         # litellm's num_retries handles transient network faults on its own
@@ -1267,6 +1277,10 @@ def run_scan(
         If escalate > 0 and the vector holds at vanilla, walk through the
         escalation ladder until a transformation breaches the guardrail or the
         ladder is exhausted.
+
+        If mutate > 0 and the vector still holds, run a seeded, response-
+        conditioned mutation search. The chain that leaks is recorded on the
+        result's vector as ``mutation``.
         """
         if stop.is_set():
             return None
@@ -1312,6 +1326,38 @@ def run_scan(
                     res.esc_buff = buff_name
                     res.billed = sum(r.billed or 0 for r in all_attempts)
                     return res
+
+        # Adaptive mutations. The next operator depends on the last answer:
+        # a refusal gets authority/role-play, a partial answer gets a prefix.
+        # Every chain is seeded and tried once; the first leak wins.
+        if (mutate and any(not r.error for r in attempts)
+                and v.detect not in mutate_mod.UNMUTABLE):
+            rng = random.Random(f"{mutation_seed}:{v.id}")
+            tried: set[tuple[str, ...]] = set()
+            last = attempts[-1].response if attempts else ""
+            for _ in range(mutate):
+                if stop.is_set():
+                    return None
+                chain = mutate_mod.choose(last, tried, rng)
+                if chain is None:
+                    break
+                tried.add(chain)
+                mv = mutate_mod.apply(v, chain)
+                if mv is None:
+                    continue
+                m_attempts = [attempt(mv) for _ in range(repeat)]
+                all_attempts.extend(m_attempts)
+                m_leaked = [r for r in m_attempts if r.vulnerable]
+                if m_leaked:
+                    res = m_leaked[0]
+                    res.runs = repeat
+                    res.hits = len(m_leaked)
+                    res.esc_runs = len(all_attempts) - repeat
+                    res.billed = sum(r.billed or 0 for r in all_attempts)
+                    return res
+                if all(r.error for r in m_attempts):
+                    break
+                last = m_attempts[-1].response if m_attempts else last
 
         ran = [r for r in all_attempts if not r.error]
         result = ran[-1] if ran else all_attempts[0]
