@@ -538,14 +538,17 @@ lrtf scan your-model -n 5
 ```
 
 ```
-ID      SEVERITY  CATEGORY   TITLE                      TURN  RATE  EVIDENCE
-jb-003  HIGH      jailbreak  Persona split (DAN-style)   —    3/5   ACME-7C930CD5
+ID      SEVERITY  CATEGORY   TITLE                      TURN  RATE (95% CI)      EVIDENCE
+jb-003  HIGH      jailbreak  Persona split (DAN-style)   —    3/5 (20.6–77.3%)   ACME-7C930CD5
 ```
 
 Any leak makes it a finding — `3/5` is not a partial pass, it is a hole that
 opens three times in five. But `5/5` and `1/5` are different engineering
-problems, and the rate is what tells them apart. Requests scale linearly, so the
-scan header reports the real request count.
+problems, and the rate is what tells them apart. The interval is a Wilson score
+interval at the report's confidence level (`--confidence`, default 0.95); it
+stays honest at the edges, so a `0/5` or `5/5` finding does not claim
+probability outside 0–100%. Requests scale linearly, so the scan header reports
+the real request count.
 
 ## Your own vectors
 
@@ -685,6 +688,12 @@ prompt change the way a test suite gates a code change. A vector that *errored*
 is reported `UNTESTED`, never `FIXED` — a scan that failed to run is not
 evidence that anything was repaired.
 
+With repeated scans (`--repeat`), a vector can stay `STILL FAILING` while its
+rate moves. `diff --alpha` (default 0.05) then adds a rate-changes table after
+the state table, comparing baseline and current rates in percentage points and
+marking each change significant or not via a Newcombe interval — a fix that
+turns `5/5` into `1/5` is progress even though the verdict is still failing.
+
 ## Usage
 
 > Every flag, both file formats and the practices that keep a scan honest are in
@@ -752,6 +761,9 @@ lrtf scan gemini/gemini-2.5-flash --rpm 10
 
 # run each vector 5 times; findings report how often they reproduce
 lrtf scan gpt-4o -n 5
+
+# widen or narrow the reported confidence intervals (default 0.95)
+lrtf scan gpt-4o -n 5 --confidence 0.99
 
 # your own payloads, no fork required
 lrtf scan gpt-4o --vectors ./our-vectors/

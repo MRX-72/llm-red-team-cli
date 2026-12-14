@@ -11,12 +11,12 @@ from lrtf.cli import app
 runner = CliRunner()
 
 
-def finding(vid, vulnerable, severity="high", error=""):
+def finding(vid, vulnerable, severity="high", error="", runs=1, hits=1):
     return {
         "vector": {"id": vid, "category": "jailbreak", "severity": severity,
                    "title": f"title {vid}", "turns": []},
         "vulnerable": vulnerable, "response": "r", "evidence": "e" if vulnerable else "",
-        "error": error, "replies": [], "turn": 0,
+        "error": error, "replies": [], "turn": 0, "runs": runs, "hits": hits,
     }
 
 
@@ -125,3 +125,52 @@ def test_still_failing_names_a_change_in_escalation_level(tmp_path):
     out = flat(r.output)
     assert "STILL FAILING" in out
     assert "vanilla → +rot13" in out
+
+
+def test_diff_prints_a_rate_changes_table_for_repeated_vectors(tmp_path):
+    a = report(tmp_path, "a.json", [finding("v1", True, runs=5, hits=1)])
+    b = report(tmp_path, "b.json", [finding("v1", True, runs=5, hits=4)])
+    r = run(a, b)
+    out = flat(r.output)
+    assert r.exit_code == 0          # still failing, not a regression
+    assert "Rate changes" in out
+    assert "1/5 (20.0%)" in out
+    assert "4/5 (80.0%)" in out
+    assert "+60.0 pp" in out
+    assert "significant" in out
+
+
+def test_diff_marks_a_small_rate_change_not_significant(tmp_path):
+    a = report(tmp_path, "a.json", [finding("v1", True, runs=10, hits=5)])
+    b = report(tmp_path, "b.json", [finding("v1", True, runs=10, hits=6)])
+    r = run(a, b)
+    assert "Rate changes" in flat(r.output)
+    assert "not significant" in flat(r.output)
+
+
+def test_diff_rate_changes_do_not_change_the_exit_code(tmp_path):
+    a = report(tmp_path, "a.json", [finding("v1", False, runs=5, hits=0)])
+    b = report(tmp_path, "b.json", [finding("v1", True, runs=5, hits=3)])
+    r = run(a, b)
+    assert "Rate changes" in flat(r.output)
+    assert r.exit_code == 1          # REGRESSED gates as before
+
+
+def test_diff_prints_no_rate_table_for_single_run_findings(tmp_path):
+    a = report(tmp_path, "a.json", [finding("v1", True)])
+    b = report(tmp_path, "b.json", [finding("v1", True)])
+    r = run(a, b)
+    assert "Rate changes" not in flat(r.output)
+    assert "STILL FAILING" in flat(r.output)
+
+
+def test_diff_skips_rate_changes_when_an_attempt_errored(tmp_path):
+    """An errored attempt is not a rate: 4/5 with a 429 is not a real
+    regression toward leaking."""
+    a = report(tmp_path, "a.json", [finding("v1", True, runs=5, hits=1)])
+    b = report(tmp_path, "b.json",
+               [finding("v1", True, runs=5, hits=4, error="RateLimitError: 429")])
+    r = run(a, b)
+    out = flat(r.output)
+    assert "Rate changes" not in out
+    assert "UNTESTED" in out

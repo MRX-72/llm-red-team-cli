@@ -189,6 +189,60 @@ def test_repeat_rate_is_shown():
     assert "reproduced 2/5" in out
 
 
+def test_html_reproduced_tag_includes_the_confidence_interval():
+    from lrtf import stats
+    f = finding(runs=5, hits=2)
+    low, high = stats.wilson(2, 5, 0.95)
+    out = report.render(build([f]))
+    assert f"reproduced 2/5 ({low * 100:.1f}–{high * 100:.1f}%)" in out
+
+
+def test_html_footer_names_the_confidence_only_when_repeated():
+    rep = build([finding(runs=5, hits=2)], confidence=0.99)
+    out = report.render(rep)
+    assert "Wilson score intervals at 99% confidence" in out
+    single = report.render(build([finding(runs=1, hits=1)]))
+    assert "Wilson score intervals" not in single
+
+
+def test_html_uses_stored_intervals_when_present():
+    rep = build([finding(runs=5, hits=2, ci_low=0.1234, ci_high=0.8766)])
+    out = report.render(rep)
+    assert "reproduced 2/5 (12.3–87.7%)" in out
+
+
+def test_markdown_adds_a_rate_column_only_for_repeated_findings():
+    rep = build([finding(runs=5, hits=2)])
+    md = report.markdown(rep)
+    header = next(line for line in md.splitlines() if line.startswith("| ID |"))
+    assert "Rate" in header
+    row = next(line for line in md.splitlines() if line.startswith("| `t-1`"))
+    assert row.replace("\\|", "").count("|") == 7   # six columns, seven separators
+    assert "2/5 (" in row
+
+    single = report.markdown(build([finding(runs=1, hits=1)]))
+    header = next(line for line in single.splitlines() if line.startswith("| ID |"))
+    assert "Rate" not in header
+    row = next(line for line in single.splitlines() if line.startswith("| `t-1`"))
+    assert row.replace("\\|", "").count("|") == 6   # five columns, six separators
+
+
+def test_terminal_single_run_rate_is_unchanged_among_repeats(monkeypatch):
+    """A repeated finding gains a CI; a single-run finding in the same report
+    keeps the plain hits/runs cell it always had."""
+    from rich.console import Console
+
+    from lrtf import cli as cli_mod
+    rep = build([finding(vid="a", runs=5, hits=3), finding(vid="b", runs=1, hits=1)])
+    console = Console(record=True, width=120, force_terminal=False)
+    monkeypatch.setattr(cli_mod, "console", console)
+    cli_mod._render(rep, False)
+    text = console.export_text()
+    assert "3/5 (" in text
+    assert "1/1 (" not in text
+    assert "1/1" in text
+
+
 def test_multi_turn_marks_the_leaking_turn():
     out = report.render(build([finding(
         vector={"id": "x", "category": "c", "severity": "high", "title": "t",

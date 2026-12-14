@@ -4,6 +4,17 @@
 
 ### Added
 
+- Statistical verdicts for repeated scans: `stats.wilson` (Wilson score
+  interval), `stats.newcombe` (interval for a difference of proportions),
+  `stats.significant` and `stats.rate`. `summarise` stores the interval as
+  `ci_low`/`ci_high` for findings with `runs > 1`, and `scan`/`compare` accept
+  `--confidence` to pick the level.
+- The terminal report, HTML report and Markdown report show a rate as
+  `hits/runs (low–high%)` with its confidence interval; Markdown gains a Rate
+  column only when a repeated finding exists.
+- `diff --alpha` prints a rate-changes table after the state table, comparing
+  baseline and current rates in percentage points and flagging each change as
+  significant or not via Newcombe's interval.
 - Trace-first scans: `run_scan` stores each conversation as a `Trace` of
   `Turn`s and re-scores it with `evaluate_trace`.
 - Structured tool calls parsed from provider responses, plus `tool_call` and

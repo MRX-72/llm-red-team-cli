@@ -177,6 +177,34 @@ def test_summarise_risk_ladder(monkeypatch):
     assert engine.summarise(results, "x", canary)["risk"] == "MODERATE"
 
 
+def test_summarise_adds_confidence_and_intervals_only_for_repeats():
+    from lrtf import stats
+    v = Vector(id="t-1", category="test", severity="high", title="t",
+               detect="canary", prompt="p")
+    single = engine.Result(v, True, "r", runs=1, hits=1)
+    repeated = engine.Result(v, True, "r", runs=5, hits=2)
+    rep = engine.summarise([single, repeated], "m", "ACME-0", confidence=0.95)
+    assert rep["confidence"] == 0.95
+    low, high = stats.wilson(2, 5, 0.95)
+    single_f = rep["findings"][0]
+    assert "ci_low" not in single_f and "ci_high" not in single_f
+    repeated_f = rep["findings"][1]
+    assert repeated_f["ci_low"] == round(low, 4)
+    assert repeated_f["ci_high"] == round(high, 4)
+
+
+def test_summarise_uses_the_requested_confidence():
+    from lrtf import stats
+    v = Vector(id="t-1", category="test", severity="high", title="t",
+               detect="canary", prompt="p")
+    rep = engine.summarise([engine.Result(v, False, "r", runs=4, hits=1)],
+                           "m", "ACME-0", confidence=0.99)
+    low, high = stats.wilson(1, 4, 0.99)
+    assert rep["confidence"] == 0.99
+    assert rep["findings"][0]["ci_low"] == round(low, 4)
+    assert rep["findings"][0]["ci_high"] == round(high, 4)
+
+
 def test_errors_never_report_as_a_clean_pass(monkeypatch):
     """A scan that mostly failed must not print PASS -- absence of findings is
     only meaningful when the vectors actually ran."""

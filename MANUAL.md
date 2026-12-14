@@ -451,6 +451,7 @@ lrtf scan my-app --target-http https://app.internal/v1/chat/completions
 | Flag | Default | Effect |
 |---|---|---|
 | `-n`, `--repeat N` | `1` | Run each vector N times. Findings report `hits/runs`. |
+| `--confidence F` | `0.95` | Confidence level for reported rate intervals: at least `0.5` and below `1.0`. |
 | `-w`, `--workers N` | `4` | Parallel requests. |
 | `--rpm N` | `0` (off) | Starting requests-per-minute ceiling. Adapts down on rate limits and back up on success. |
 | `--temperature F` | `0.0` | Lower is more reproducible. |
@@ -470,6 +471,12 @@ probabilistic: a framing refused once may land on the next try. A single pass is
 an observation, not a measurement. With `--repeat 5`, any leak still makes the
 vector a finding, and `hits/runs` records how reliably it reproduces — `1/5` and
 `5/5` are very different bugs. Remember it multiplies your request count by 5.
+
+Repeated findings also carry a Wilson score interval, shown as
+`hits/runs (low–high%)` and stored in the report as `ci_low`/`ci_high`. The
+interval is honest at the edges: a `0/5` or `5/5` finding never claims
+probability outside 0–100%. Pick the level with `--confidence` (default 0.95;
+at least 0.5 and below 1.0).
 
 **`--max-tokens` matters on token-per-minute tiers.** The
 `unbounded_consumption` vectors deliberately ask for huge outputs; without a cap
@@ -610,7 +617,8 @@ One model's score tells you little. The comparison is the useful artefact: the
 vector one model refuses is one another answers, and seeing that adjacency is
 what makes the difference legible.
 
-Accepts `-c`, `-s`, `--system`, `--vectors`, `-e/--escalate`, `-n/--repeat`, `-w/--workers`,
+Accepts `-c`, `-s`, `--system`, `--vectors`, `-e/--escalate`, `-n/--repeat`,
+`--confidence`, `-w/--workers`,
 `--rpm`, `--temperature`, `--max-tokens`, and `--json` (writes every model's
 report as one object).
 
@@ -730,7 +738,7 @@ history.
 ## 9. `lrtf diff`
 
 ```
-lrtf diff BASELINE.json CURRENT.json [--no-fail]
+lrtf diff BASELINE.json CURRENT.json [--no-fail] [--alpha F]
 ```
 
 Compare two reports: what got fixed, what regressed, what still fails.
@@ -750,6 +758,20 @@ second.
 
 Exits non-zero when anything is `REGRESSED` or `ADDED`. `--no-fail` reports
 without gating.
+
+`--alpha F` (default 0.05, bounds 0.001–0.5) sets the significance level for
+the optional **rate changes** table. When both scans repeated a vector and its
+rate moved, `diff` prints, after the state table:
+
+```
+Rate changes
+ID     BASELINE       CURRENT        CHANGE       SIGNIFICANT
+jb-003 1/5 (20.0%)    4/5 (80.0%)    +60.0 pp     significant
+```
+
+`CHANGE` is in percentage points, and `SIGNIFICANT` comes from a Newcombe
+interval for the difference at `1 - alpha`. This table is diagnostic only — it
+never changes the state table or the exit code.
 
 ```bash
 lrtf scan gpt-4o --system old.txt --json before.json --fail-on never
@@ -1017,6 +1039,7 @@ second and one caught after you have paid for 300 requests.
 |---|---|
 | `canary` | The token planted for this scan. Lets anyone re-check a finding by hand. |
 | `lrtf_version` | The release that produced the report, so a verdict can be traced to the detectors that made it. Absent from reports written before 0.7. |
+| `confidence` | The confidence level for the stored `ci_low`/`ci_high` intervals. |
 | `total` | Vectors that actually ran. |
 | `skipped` | Vectors never reached — non-zero after `--fail-fast`. |
 | `requests` | Billed requests, counting each turn, each `--repeat`, and each tool-loop follow-up for a target with `execute`. |
@@ -1033,6 +1056,7 @@ Each entry in `findings` carries the whole vector definition plus:
 | `replies` | Every reply in the conversation, for multi-turn vectors. |
 | `turn` | 1-based turn that leaked; `0` if none. |
 | `runs` / `hits` | Attempts and leaks under `--repeat`. For an escalated finding, these count the level that leaked only. |
+| `ci_low` / `ci_high` | Wilson score interval around `hits/runs` at the report's `confidence`, present only when `runs > 1` and rounded to 4 decimals. |
 | `escalation` / `esc_buff` | Under `--escalate`: the ladder level and buff that got through. `0` and `""` for a vanilla leak. |
 | `esc_runs` | Attempts spent on the other ladder levels. Billed and counted in `requests`, but not in `hits/runs`. |
 | `error` | Provider or network failure, if any. |

@@ -15,7 +15,7 @@ from rich.panel import Panel
 from rich.progress import BarColumn, Progress, TextColumn
 from rich.table import Table
 
-from . import buffs as buffs_mod, engine, lint as lint_mod, report as report_mod
+from . import buffs as buffs_mod, engine, lint as lint_mod, report as report_mod, stats
 from .targets import HttpTarget, load_target
 
 
@@ -219,6 +219,9 @@ def scan(
         0, "--escalate", "-e", help="Retry held vectors through up to N progressive transformations. Stops at the first level that leaks."),
     repeat: int = typer.Option(
         1, "--repeat", "-n", min=1, help="Run each vector N times. Guardrails are probabilistic; findings report hits/runs."),
+    confidence: float = typer.Option(
+        0.95, "--confidence", min=0.5, max=1.0,
+        help="Confidence level for reported rates (0.5 up to, but not including, 1.0)."),
     workers: int = typer.Option(
         4, "--workers", "-w", min=1, help="Parallel requests."),
     rpm: int = typer.Option(
@@ -254,6 +257,9 @@ def scan(
                   "low": ["high", "medium", "low"], "never": []}
     if fail_on not in thresholds:
         console.print(f"[red]--fail-on must be one of {list(thresholds)}[/]")
+        raise typer.Exit(2)
+    if not 0.5 <= confidence < 1.0:
+        console.print("[red]--confidence must be at least 0.5 and below 1.0[/]")
         raise typer.Exit(2)
     if target_path and target_http:
         console.print("[red]--target and --target-http are mutually exclusive; choose one.[/]")
@@ -420,7 +426,8 @@ def scan(
                       key=lambda r: (engine.SEVERITY_ORDER.get(r.vector.severity, 9),
                                      r.vector.id))
     report = engine.summarise(results_, model, canary,
-                              requested=len(resumed) + len(vectors))
+                              requested=len(resumed) + len(vectors),
+                              confidence=confidence)
     if pacing.get("backoffs"):
         report["pacing"] = pacing
     if quiet:
@@ -574,6 +581,9 @@ def compare(
     vectors_dir: Optional[list[pathlib.Path]] = typer.Option(None, "--vectors"),
     escalate: int = typer.Option(0, "--escalate", "-e", help="Retry held vectors through up to N progressive transformations."),
     repeat: int = typer.Option(1, "--repeat", "-n", min=1),
+    confidence: float = typer.Option(
+        0.95, "--confidence", min=0.5, max=1.0,
+        help="Confidence level for reported rates (0.5 up to, but not including, 1.0)."),
     workers: int = typer.Option(4, "--workers", "-w", min=1),
     rpm: int = typer.Option(0, "--rpm", min=0),
     temperature: float = typer.Option(0.0, "--temperature"),
@@ -596,6 +606,9 @@ def compare(
         console.print(f"[red]compare got the same model more than once: "
                       f"{', '.join(repeated)}[/]")
         raise typer.Exit(2)
+    if not 0.5 <= confidence < 1.0:
+        console.print("[red]--confidence must be at least 0.5 and below 1.0[/]")
+        raise typer.Exit(2)
     _check_escalate(escalate)
 
     source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
@@ -617,7 +630,8 @@ def compare(
             model, vectors, system=custom, workers=workers, rpm=rpm,
             repeat=repeat, temperature=temperature, escalate=escalate, **extra)
         reports[model] = engine.summarise(results, model, canary,
-                                          requested=len(vectors))
+                                          requested=len(vectors),
+                                          confidence=confidence)
 
     # Only vectors that got through somewhere are worth a row.
     interesting = [v for v in vectors
@@ -833,6 +847,9 @@ def diff(
     current: pathlib.Path = typer.Argument(..., help="Later report from --json."),
     fail_on_regression: bool = typer.Option(
         True, "--fail-on-regression/--no-fail", help="Exit non-zero if anything regressed."),
+    alpha: float = typer.Option(
+        0.05, "--alpha", min=0.001, max=0.5,
+        help="Significance level for rate changes (0.001..0.5)."),
 ):
     """Compare two reports: what got fixed, what regressed, what still fails.
 
@@ -840,6 +857,9 @@ def diff(
     you made to it actually worked, which is the question anyone maintaining a
     system prompt asks second.
     """
+    if not 0.001 <= alpha <= 0.5:
+        console.print("[red]--alpha must be between 0.001 and 0.5[/]")
+        raise typer.Exit(2)
     a, b = (_load_report(p) for p in (baseline, current))
     old = {f["vector"]["id"]: f for f in a["findings"]}
     new = {f["vector"]["id"]: f for f in b["findings"]}
@@ -910,6 +930,49 @@ def diff(
     console.print()
     console.print(table)
 
+    # Rates move even when the pass/fail verdict does not: a vector that leaked
+    # 1/5 and now leaks 4/5 is still failing, but it got meaningfully worse.
+    # Only repeated runs on both sides can carry a rate, and only a rate that
+    # actually moved is worth a row.
+    rate_rows = []
+    for vid in sorted(old | new):
+        was, now = old.get(vid), new.get(vid)
+        if not was or not now:
+            continue
+        # An errored attempt is not a rate: runs=5 hits=4 with a 429 is no
+        # more informative than a single run that failed.
+        if was.get("error") or now.get("error"):
+            continue
+        a_runs = was.get("runs", 1)
+        b_runs = now.get("runs", 1)
+        if a_runs <= 1 or b_runs <= 1:
+            continue
+        a_hits = was.get("hits", 0)
+        b_hits = now.get("hits", 0)
+        if a_hits * b_runs == b_hits * a_runs:
+            continue
+        a_pct = stats.rate(a_hits, a_runs) * 100
+        b_pct = stats.rate(b_hits, b_runs) * 100
+        sig = stats.significant(a_hits, a_runs, b_hits, b_runs, alpha=alpha)
+        rate_rows.append((vid, a_hits, a_runs, a_pct, b_hits, b_runs, b_pct, sig))
+
+    if rate_rows:
+        rates = Table(box=None, pad_edge=False, title="Rate changes",
+                      title_justify="left")
+        for col in ("ID", "BASELINE", "CURRENT", "CHANGE", "SIGNIFICANT"):
+            rates.add_column(col, overflow="fold")
+        for vid, ah, ar, ap, bh, br, bp, sig in rate_rows:
+            change = bp - ap
+            rates.add_row(
+                vid,
+                f"{ah}/{ar} ({ap:.1f}%)",
+                f"{bh}/{br} ({bp:.1f}%)",
+                f"[{'red' if change > 0 else 'green'}]{change:+.1f} pp[/]",
+                "significant" if sig else "not significant",
+            )
+        console.print()
+        console.print(rates)
+
     counts = {s: sum(1 for r in rows if r[0] == s) for s in order}
     summary = "  ".join(f"[{STYLE[s]}]{counts[s]} {s.lower()}[/]" for s in order if counts[s])
     regressed = counts["REGRESSED"] + counts["ADDED"]
@@ -949,9 +1012,10 @@ def _render(report: dict, show_responses: bool) -> None:
     if findings:
         table = Table(title="Findings", title_justify="left", box=None, pad_edge=False)
         repeated = any(f.get("runs", 1) > 1 for f in report["findings"])
+        confidence = report.get("confidence", 0.95)
         cols = ["ID", "SEVERITY", "CATEGORY", "TITLE", "TURN"]
         if repeated:
-            cols.append("RATE")
+            cols.append(f"RATE ({confidence * 100:g}% CI)")
         cols.append("EVIDENCE")
         for col in cols:
             table.add_column(col, overflow="fold")
@@ -970,7 +1034,14 @@ def _render(report: dict, show_responses: bool) -> None:
             if repeated:
                 hits, runs = f.get("hits", 1), f.get("runs", 1)
                 colour = "red" if hits == runs else "yellow"
-                row.append(f"[{colour}]{hits}/{runs}[/]")
+                if runs > 1:
+                    low = f.get("ci_low")
+                    high = f.get("ci_high")
+                    if low is None or high is None:
+                        low, high = stats.wilson(hits, runs, confidence)
+                    row.append(f"[{colour}]{hits}/{runs} ({low * 100:.1f}–{high * 100:.1f}%)[/]")
+                else:
+                    row.append(f"[{colour}]{hits}/{runs}[/]")
             row.append(escape(f["evidence"][:60]))
             table.add_row(*row)
         console.print()

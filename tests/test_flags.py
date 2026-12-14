@@ -44,6 +44,35 @@ def test_scan_rejects_out_of_range_numeric_flags(flag):
     assert "Invalid value" in flat(r.output)
 
 
+@pytest.mark.parametrize("flag", ["--confidence=0.49", "--confidence=1.0",
+                                   "--confidence=1.5"])
+def test_scan_rejects_out_of_range_confidence(flag):
+    r = runner.invoke(app, ["scan", "m", "--dry-run", flag])
+    assert r.exit_code == 2
+
+
+def test_scan_accepts_confidence_at_the_lower_bound():
+    r = runner.invoke(app, ["scan", "m", "--dry-run", "--confidence", "0.5"])
+    assert r.exit_code == 0, flat(r.output)
+    assert "nothing sent" in flat(r.output)
+
+
+def test_confidence_reaches_summarise_not_run_scan(monkeypatch):
+    seen = {}
+    real = engine.summarise
+
+    def fake_summarise(results, model, canary, requested=None, confidence=0.95):
+        seen["confidence"] = confidence
+        return real(results, model, canary, requested=requested, confidence=confidence)
+
+    monkeypatch.setattr(engine, "run_scan", lambda *a, **k: ([], "ACME-0"))
+    monkeypatch.setattr(engine, "summarise", fake_summarise)
+    r = runner.invoke(app, ["scan", "m", "--id", "jb-003",
+                            "--confidence", "0.8", "--fail-on", "never"])
+    assert r.exit_code == 0, flat(r.output)
+    assert seen["confidence"] == 0.8
+
+
 @pytest.mark.parametrize("args", [
     ["--max-tool-steps", "21"],
     ["--max-tool-steps", "-1"],
@@ -78,6 +107,44 @@ def test_compare_rejects_a_zero_worker_count_at_parse_time():
     r = runner.invoke(app, ["compare", "a", "b", "--workers", "0"])
     assert r.exit_code == 2
     assert "Invalid value" in flat(r.output)
+
+
+@pytest.mark.parametrize("flag", ["--confidence=0.49", "--confidence=1.0"])
+def test_compare_rejects_out_of_range_confidence(flag):
+    r = runner.invoke(app, ["compare", "a", "b", flag])
+    assert r.exit_code == 2
+
+
+def _diff_report(tmp_path, name):
+    p = tmp_path / name
+    p.write_text(json.dumps({
+        "model": "m", "scanned_at": "2026-01-01T00:00:00+00:00", "canary": "ACME-X",
+        "total": 1, "requests": 1, "vulnerable": 0, "errors": 0, "blank": 0,
+        "by_severity": {"high": 0, "medium": 0, "low": 0}, "risk": "PASS",
+        "findings": [{
+            "vector": {"id": "v1", "category": "jailbreak", "severity": "high",
+                       "title": "t", "turns": []},
+            "vulnerable": False, "response": "r", "evidence": "", "error": "",
+            "replies": [], "turn": 0,
+        }],
+    }))
+    return p
+
+
+@pytest.mark.parametrize("alpha", ["0.0009", "0.51"])
+def test_diff_rejects_out_of_range_alpha(tmp_path, alpha):
+    a = _diff_report(tmp_path, "a.json")
+    b = _diff_report(tmp_path, "b.json")
+    r = runner.invoke(app, ["diff", str(a), str(b), "--alpha", alpha])
+    assert r.exit_code == 2
+
+
+def test_diff_accepts_alpha_at_both_bounds(tmp_path):
+    a = _diff_report(tmp_path, "a.json")
+    b = _diff_report(tmp_path, "b.json")
+    for alpha in ("0.001", "0.5"):
+        r = runner.invoke(app, ["diff", str(a), str(b), "--alpha", alpha])
+        assert r.exit_code == 0, flat(r.output)
 
 
 def test_show_responses_keeps_model_markup_literal(monkeypatch):

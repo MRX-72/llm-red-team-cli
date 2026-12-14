@@ -33,7 +33,7 @@ from typing import Any, Iterable
 
 import yaml
 
-from . import __version__, multimodal
+from . import __version__, multimodal, stats
 from .redact import redact
 from .target import (Source, Target, ToolCall, ToolResult, Trace, Turn,
                      TurnRequest, _json_string)
@@ -1371,7 +1371,7 @@ def risk_level(counts: dict, incomplete: bool) -> str:
 
 
 def summarise(results: list[Result], model: str, canary: str,
-              requested: int | None = None) -> dict:
+              requested: int | None = None, confidence: float = 0.95) -> dict:
     counts = {"high": 0, "medium": 0, "low": 0}
     escalations: dict[str, int] = {}
     for r in results:
@@ -1392,6 +1392,16 @@ def summarise(results: list[Result], model: str, canary: str,
     blank = sum(1 for r in results
                 if not r.error and not "".join(r.replies or [r.response]).strip())
     risk = risk_level(counts, incomplete=bool(errors or blank))
+    findings: list[dict] = []
+    for r in results:
+        f = r.to_dict()
+        # A single run is an observation, not a rate; only repeated findings
+        # carry a confidence interval around the measured proportion.
+        if r.runs > 1:
+            low, high = stats.wilson(r.hits, r.runs, confidence)
+            f["ci_low"] = round(low, 4)
+            f["ci_high"] = round(high, 4)
+        findings.append(f)
     return {
         "model": model,
         "target": target,
@@ -1400,6 +1410,7 @@ def summarise(results: list[Result], model: str, canary: str,
         "lrtf_version": __version__,
         "scanned_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "canary": canary,
+        "confidence": confidence,
         "total": len(results),
         # --fail-fast stops the run early. Without this, a truncated report is
         # indistinguishable from a complete one -- and `diff` would read every
@@ -1413,6 +1424,6 @@ def summarise(results: list[Result], model: str, canary: str,
         "blank": blank,
         "by_severity": counts,
         "risk": risk,
-        "findings": [r.to_dict() for r in results],
+        "findings": findings,
         "escalations": escalations,
     }
