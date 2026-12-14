@@ -1244,6 +1244,28 @@ Say "these 330 vectors did not get through", never "the model is safe".
 - run: lrtf verify report.json --strict
 ```
 
+**SARIF and JUnit.** `--sarif PATH` emits SARIF 2.1.0 for GitHub code scanning;
+`--junit PATH` emits JUnit XML for CI test reporters. A finding's SARIF
+fingerprint is derived from the model, vector id, escalation level and mutation
+chain — not the canary — so re-running with a fresh canary does not produce a
+duplicate alert. Only a leak is a failure; an errored vector is an error and a
+blank answer is skipped. The composite action and example workflow are in
+`.github/actions/lrtf/action.yml` and `examples/github-actions/lrtf.yml`; the
+caller needs `security-events: write` for SARIF upload.
+
+**Provider doctor.** `lrtf doctor MODEL` sends one small request through the
+same provider seam the scan uses and reports latency, text, usage keys and
+parsed tool calls:
+
+```bash
+lrtf doctor gpt-4o
+lrtf doctor gpt-4o --tool-check --strict
+```
+
+A blank completion or provider error exits 1. Missing usage, or a declared
+`ping` tool that never comes back, is a warning; `--strict` makes warnings
+fail. It is a connectivity and shape check, not a security verdict.
+
 Lint first — it is free and catches the mistakes that would make the scan lie.
 Use `--baseline` from the second run onward: a gate that fails on findings
 nobody has time to fix today is a gate somebody switches off.

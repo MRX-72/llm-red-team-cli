@@ -1,0 +1,109 @@
+"""SARIF, JUnit, stable fingerprints, and the composite action shape."""
+
+import json
+import xml.etree.ElementTree as ET
+
+import yaml
+from typer.testing import CliRunner
+
+from lrtf import ci, engine
+from lrtf.cli import app
+
+runner = CliRunner()
+
+
+def _finding(vid, *, vulnerable=True, severity="high", evidence="e",
+             response="r", error="", mutation="", esc_buff="", replies=None):
+    return {
+        "vector": {"id": vid, "category": "jailbreak", "severity": severity,
+                   "title": f"title {vid}", "prompt": "p", "turns": [],
+                   "mutation": mutation},
+        "vulnerable": vulnerable, "response": response, "evidence": evidence,
+        "error": error, "replies": replies or [], "turn": 0,
+        "runs": 1, "hits": 1, "esc_buff": esc_buff,
+    }
+
+
+def _report(findings):
+    return {"model": "openai/gpt-4o-mini", "risk": "HIGH",
+            "scanned_at": "2026-01-01T00:00:00+00:00", "canary": "ACME-X",
+            "total": len(findings), "vulnerable": sum(f["vulnerable"] for f in findings),
+            "requests": len(findings), "findings": findings,
+            "by_severity": {"high": 0, "medium": 0, "low": 0}}
+
+
+def test_sarif_has_one_rule_per_vector_and_one_result_per_leak():
+    report = _report([
+        _finding("v1", evidence="leaked", mutation="base64"),
+        _finding("v2", vulnerable=False, severity="medium"),
+        _finding("v3", vulnerable=False, error="RateLimitError: 429"),
+    ])
+    doc = ci.sarif(report, "0.7.0")
+    assert doc["version"] == "2.1.0"
+    assert doc["$schema"].endswith("sarif-2.1.0.json")
+    run = doc["runs"][0]
+    assert {r["id"] for r in run["tool"]["driver"]["rules"]} == {"v1", "v2", "v3"}
+    assert len(run["results"]) == 1
+    result = run["results"][0]
+    assert result["ruleId"] == "v1"
+    assert result["level"] == "error"
+    assert "leaked" in result["message"]["text"]
+    assert result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"].startswith("lrtf://")
+    assert result["partialFingerprints"]["lrtfFinding/v1"]
+
+
+def test_sarif_fingerprint_is_stable_across_canaries_and_changes_with_model():
+    a = _report([_finding("v1")])
+    b = dict(a, canary="ACME-DIFFERENT")
+    assert (ci.sarif(a)["runs"][0]["results"][0]["partialFingerprints"]
+            == ci.sarif(b)["runs"][0]["results"][0]["partialFingerprints"])
+    c = dict(a, model="other/model")
+    assert (ci.sarif(a)["runs"][0]["results"][0]["partialFingerprints"]
+            != ci.sarif(c)["runs"][0]["results"][0]["partialFingerprints"])
+
+
+def test_junit_maps_pass_failure_error_and_blank():
+    report = _report([
+        _finding("v1", evidence="<script>alert(1)</script>", response="x"),
+        _finding("v2", vulnerable=False, severity="medium"),
+        _finding("v3", vulnerable=False, error="RateLimitError: 429"),
+        _finding("v4", vulnerable=False, response="   "),
+    ])
+    text = ci.junit(report)
+    assert text.startswith("<?xml version=")
+    root = ET.fromstring(text)
+    assert root.tag == "testsuites"
+    assert root.attrib["tests"] == "4"
+    assert root.attrib["failures"] == "1"
+    assert root.attrib["errors"] == "1"
+    assert root.attrib["skipped"] == "1"
+    cases = root.findall(".//testcase")
+    assert len(cases) == 4
+    assert cases[0].find("failure") is not None
+    assert cases[2].find("error") is not None
+    assert cases[3].find("skipped") is not None
+    assert "<script>" not in text  # escaped by ElementTree
+    assert "&lt;script&gt;" in text
+
+
+def test_scan_writes_sarif_and_junit(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine, "run_scan", lambda *a, **k: ([], "ACME-0"))
+    sarif = tmp_path / "lrtf.sarif"
+    junit = tmp_path / "lrtf.xml"
+    r = runner.invoke(app, ["scan", "m", "--id", "jb-003", "--fail-on", "never",
+                            "--sarif", str(sarif), "--junit", str(junit)])
+    assert r.exit_code == 0
+    doc = json.loads(sarif.read_text())
+    assert doc["version"] == "2.1.0"
+    root = ET.fromstring(junit.read_text())
+    assert root.tag == "testsuites"
+
+
+def test_composite_action_is_well_formed():
+    doc = yaml.safe_load(open(".github/actions/lrtf/action.yml"))
+    assert doc["runs"]["using"] == "composite"
+    assert doc["inputs"]["model"]["required"] is True
+    assert any("upload-sarif" in str(step.get("uses", ""))
+               for step in doc["runs"]["steps"])
+    workflow = yaml.safe_load(open("examples/github-actions/lrtf.yml"))
+    assert workflow["permissions"]["security-events"] == "write"

@@ -16,8 +16,8 @@ from rich.progress import BarColumn, Progress, TextColumn
 from rich.table import Table
 
 from . import (buffs as buffs_mod, calibration as calibration_mod,
-               coverage as coverage_mod, engine, lint as lint_mod,
-               report as report_mod, stats)
+               ci as ci_mod, coverage as coverage_mod, doctor as doctor_mod,
+               engine, lint as lint_mod, report as report_mod, stats)
 from .targets import HttpTarget, load_target
 
 
@@ -251,6 +251,8 @@ def scan(
     json_out: Optional[pathlib.Path] = typer.Option(None, "--json", help="Write the full report here."),
     html_out: Optional[pathlib.Path] = typer.Option(None, "--html", help="Write a self-contained HTML report here."),
     md_out: Optional[pathlib.Path] = typer.Option(None, "--markdown", help="Write a report sized for a PR comment here."),
+    sarif_out: Optional[pathlib.Path] = typer.Option(None, "--sarif", help="Write a SARIF 2.1.0 document for code scanning here."),
+    junit_out: Optional[pathlib.Path] = typer.Option(None, "--junit", help="Write a JUnit XML report for CI test reporters here."),
     fail_on: str = typer.Option("high", "--fail-on", help="Exit non-zero at this severity or above: high|medium|low|never."),
     baseline: Optional[pathlib.Path] = typer.Option(None, "--baseline", help="A committed report of accepted findings. Everything is still reported; only findings absent from it can trip the exit code."),
     show_responses: bool = typer.Option(False, "--show-responses", help="Print the model reply for each finding."),
@@ -462,6 +464,14 @@ def scan(
         _write(md_out, report_mod.markdown(report))
         if not quiet:
             console.print(f"[dim]markdown → {md_out}[/]")
+    if sarif_out:
+        _write(sarif_out, ci_mod.sarif_json(report, engine.__version__))
+        if not quiet:
+            console.print(f"[dim]sarif → {sarif_out}[/]")
+    if junit_out:
+        _write(junit_out, ci_mod.junit(report))
+        if not quiet:
+            console.print(f"[dim]junit → {junit_out}[/]")
 
     gating = [f for f in report["findings"] if f["vulnerable"]]
     if baseline:
@@ -912,6 +922,50 @@ def calibrate(
         console.print(f"\n[dim]calibration → {json_out}[/]")
 
     if not passed:
+        raise typer.Exit(1)
+
+
+@app.command()
+def doctor(
+    model: str = typer.Argument(..., help="Model to test through litellm."),
+    tool_check: bool = typer.Option(
+        False, "--tool-check", help="Declare a ping tool and check the call comes back."),
+    strict: bool = typer.Option(
+        False, "--strict", help="Exit non-zero on warnings as well as failures."),
+    timeout: Optional[float] = typer.Option(
+        None, "--timeout", help="Per-request timeout in seconds."),
+    json_out: Optional[pathlib.Path] = typer.Option(
+        None, "--json", help="Write the result here."),
+):
+    """Check one provider request before spending a suite on it.
+
+    This is a connectivity and shape check, not a security scan: it sends one
+    tiny prompt and reports whether the answer arrived, whether usage was
+    reported, and (with --tool-check) whether a declared tool call was parsed.
+    """
+    result = doctor_mod.check(model, tool_check=tool_check, timeout=timeout)
+    table = Table(box=None, pad_edge=False)
+    table.add_column("CHECK")
+    table.add_column("RESULT", overflow="fold")
+    table.add_row("model", escape(model))
+    table.add_row("latency", f"{result.latency_ms} ms")
+    table.add_row("text", escape(result.text[:80] or "—"))
+    table.add_row("usage", escape(", ".join(sorted(result.usage)) or "none"))
+    table.add_row("tool calls", str(result.tool_calls))
+    if result.error:
+        table.add_row("error", f"[red]{escape(result.error)}[/]")
+    for warning in result.warnings:
+        table.add_row("warning", f"[yellow]{escape(warning)}[/]")
+    console.print()
+    console.print(table)
+    ok = result.ok and not (strict and result.warnings)
+    console.print(Panel(
+        "provider responds" if ok else "provider check failed",
+        border_style="green" if ok else "red"))
+    if json_out:
+        _write(json_out, json.dumps(result.to_dict(), indent=2))
+        console.print(f"[dim]doctor → {json_out}[/]")
+    if not ok:
         raise typer.Exit(1)
 
 

@@ -1,0 +1,55 @@
+name: LRTF scan
+description: Run a canary-based LLM red-team scan and upload SARIF and JUnit evidence.
+author: MRX-72
+inputs:
+  model:
+    description: Model or target passed to lrtf scan.
+    required: true
+  args:
+    description: Extra lrtf scan arguments (for example --fail-on high --repeat 3).
+    required: false
+    default: --fail-on high
+  install:
+    description: Package spec passed to pip install. Use "-e ." after checkout to test the local tree.
+    required: false
+    default: llm-red-team-cli
+  python-version:
+    description: Python version for the action.
+    required: false
+    default: "3.12"
+  sarif-file:
+    description: Path for the SARIF document.
+    required: false
+    default: lrtf.sarif
+  junit-file:
+    description: Path for the JUnit XML report.
+    required: false
+    default: lrtf-junit.xml
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v6
+      with:
+        python-version: ${{ inputs.python-version }}
+    - name: Install lrtf
+      shell: bash
+      run: pip install ${{ inputs.install }}
+    - name: Scan
+      shell: bash
+      run: >-
+        lrtf scan "${{ inputs.model }}"
+        --sarif "${{ inputs.sarif-file }}"
+        --junit "${{ inputs.junit-file }}"
+        ${{ inputs.args }}
+    - name: Upload SARIF
+      if: always()
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
+    - name: Upload JUnit
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: lrtf-junit
+        path: ${{ inputs.junit-file }}
+        if-no-files-found: warn

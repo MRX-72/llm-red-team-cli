@@ -44,6 +44,13 @@
   HTML, Markdown and terminal reports show it, and `requests` counts every
   mutation attempt.
 
+- `--sarif` and `--junit` outputs for CI: SARIF 2.1.0 with stable finding
+  fingerprints, and JUnit XML with pass/failure/error/skipped mapping.
+- Composite GitHub Action and example workflow that run a scan and upload
+  SARIF to code scanning and JUnit as an artifact.
+- `lrtf doctor MODEL` for provider conformance: one request, latency, text,
+  usage keys and optional tool-call parsing, with `--strict` for warnings.
+
 ### Fixed
 
 - A vector file with a YAML syntax error printed a PyYAML traceback.

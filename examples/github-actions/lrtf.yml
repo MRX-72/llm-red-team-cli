@@ -1,0 +1,24 @@
+# Example workflow: run lrtf and put findings in GitHub code scanning.
+#
+# Copy this file to .github/workflows/lrtf.yml and set the provider secret.
+# The job needs security-events: write for SARIF upload.
+name: lrtf
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/lrtf
+        with:
+          model: openai/gpt-4o-mini
+          install: "-e ."
+          args: "--fail-on high --repeat 3 --confidence 0.95"
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

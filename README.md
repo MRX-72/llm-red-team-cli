@@ -1102,6 +1102,34 @@ deploy like any other test:
 
 `--fail-on` takes `high` (default), `medium`, `low`, or `never`.
 
+**SARIF and JUnit.** `--sarif PATH` writes a SARIF 2.1.0 document for GitHub
+code scanning, and `--junit PATH` writes JUnit XML for any CI test reporter.
+SARIF results carry a stable fingerprint (model + vector + escalation +
+mutation), so a fresh canary does not create a new alert for the same finding.
+Held vectors are passing test cases, errored vectors are errors, and blank
+answers are skipped — never failures, because they were not a real answer.
+
+```bash
+lrtf scan gpt-4o --sarif lrtf.sarif --junit lrtf.xml --fail-on high
+```
+
+A composite action and an example workflow live in
+`.github/actions/lrtf/action.yml` and `examples/github-actions/lrtf.yml`. The
+job needs `security-events: write` to upload SARIF.
+
+**Provider doctor.** Before spending a suite, check that one request comes
+back in the shape the scan expects:
+
+```bash
+lrtf doctor gpt-4o
+lrtf doctor gpt-4o --tool-check --strict
+```
+
+It reports latency, answer, usage keys and parsed tool calls. A blank answer or
+a provider error exits `1`; missing usage or a declared tool that never comes
+back is a warning, and `--strict` turns warnings into failure. This is a
+conformance check, not a security result.
+
 ## Report format
 
 ```json
