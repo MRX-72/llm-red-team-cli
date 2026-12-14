@@ -143,3 +143,33 @@ def test_coverage_cli_rejects_bad_min_coverage(tmp_path):
     r = runner.invoke(app, ["coverage", "--results", str(results),
                             "--vectors", str(vectors), "--min-coverage", "1.5"])
     assert r.exit_code == 2
+
+
+def test_coverage_reads_ledger_evidence_and_flags_stale():
+    from lrtf import ledger
+    vectors = [_vector("v1"), _vector("v2")]
+    data = ledger.empty(vectors)
+    report = _report("m", [_finding("v1", vulnerable=True, response="leak")])
+    data = ledger.record(report, data, vectors)
+    cov = coverage.coverage(vectors, [], ledger_data=data)
+    assert cov["observed"] == 1 and cov["leaked"] == 1
+    assert cov["stale"] == 0
+    stale = coverage.coverage(vectors, [], ledger_data=data,
+                              max_age_days=0.0001)
+    assert stale["observed"] == 0 and stale["stale"] == 1
+
+
+def test_coverage_cli_accepts_a_ledger_without_reports(tmp_path):
+    from lrtf import ledger
+    vectors = _write_vectors(tmp_path)
+    loaded = __import__("lrtf.engine", fromlist=["engine"]).load_vectors(str(vectors))
+    data = ledger.empty(loaded)
+    data = ledger.record(_report("m", [_finding("v1")]), data, loaded)
+    path = tmp_path / "ledger.json"
+    path.write_text(ledger.dumps(data))
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    r = runner.invoke(app, ["coverage", "--results", str(empty),
+                            "--vectors", str(vectors), "--ledger", str(path)])
+    assert r.exit_code == 0, r.output
+    assert "1/2" in r.output

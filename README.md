@@ -540,6 +540,28 @@ attack is strong, and a held vector counts as observed just like a leaked one.
 Unknown vector ids in old reports are ignored for the suite totals but counted
 separately, so dropped vectors do not silently deflate coverage.
 
+### Evidence ledger and budgeted validation
+
+Reports are snapshots. `--ledger PATH` appends every valid observation from a
+scan to a persistent JSON ledger, and `lrtf validate` spends a bounded budget on
+the vectors that have no fresh evidence:
+
+```bash
+lrtf scan gpt-4o --ledger .lrtf-ledger.json
+lrtf validate gpt-4o --ledger .lrtf-ledger.json --budget 20
+lrtf validate gpt-4o --dry-run --budget 20
+lrtf coverage --ledger .lrtf-ledger.json --max-age-days 30
+```
+
+The ledger records model, target, timestamp, vulnerable/hits/runs, mutation
+lineage and a suite fingerprint. A vector whose payload changes is stale by
+construction, not silently still "covered". `validate` selects gaps in the
+suite's severity order, runs at most `--budget` vectors, and records the result.
+
+**Multiple comparisons.** `lrtf diff --fdr 0.05` applies Benjamini-Hochberg
+across all rate changes, so hundreds of per-vector 95% labels do not produce a
+handful of false "significant" results by construction.
+
 ## Comparing models
 
 One model's score tells you little. The comparison is the useful artefact:

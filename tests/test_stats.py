@@ -105,3 +105,25 @@ def test_newcombe_rejects_an_invalid_confidence(confidence):
 def test_significant_rejects_an_invalid_alpha(alpha):
     with pytest.raises(ValueError):
         stats.significant(1, 10, 2, 10, alpha)
+
+
+# --- multiple comparisons ------------------------------------------------
+
+def test_p_difference_is_small_for_a_large_shift_and_one_for_identical():
+    assert stats.p_difference(1, 10, 9, 10) < 0.001
+    assert stats.p_difference(5, 10, 5, 10) == 1.0
+    assert stats.p_difference(0, 0, 1, 10) == 1.0
+
+
+def test_benjamini_hochberg_rejects_only_the_clear_signal():
+    # m=6: only the first rank clears alpha*rank/m; later p=0.04 values do not
+    # lift the cutoff, unlike a naive per-vector 0.05 test.
+    rejected = stats.benjamini_hochberg(
+        [0.001, 0.06, 0.06, 0.06, 0.06, 0.06, 0.06, 0.06], alpha=0.05)
+    assert rejected == [True, False, False, False, False, False, False, False]
+
+
+def test_benjamini_hochberg_handles_empty_and_invalid_alpha():
+    assert stats.benjamini_hochberg([]) == []
+    with pytest.raises(ValueError):
+        stats.benjamini_hochberg([0.1], alpha=0)

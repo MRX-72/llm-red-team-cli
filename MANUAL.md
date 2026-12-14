@@ -836,6 +836,30 @@ gap. Use `lrtf diff` and the reported leak rates to judge strength.
 
 ---
 
+### Evidence ledger and `lrtf validate`
+
+`--ledger PATH` makes evidence persistent. Every valid scan observation is
+appended with its model, target, timestamp, hits/runs, mutation lineage and a
+suite fingerprint; changing a vector's payload makes its old evidence stale.
+
+```bash
+lrtf scan gpt-4o --ledger .lrtf-ledger.json
+lrtf validate gpt-4o --ledger .lrtf-ledger.json --budget 20
+lrtf validate gpt-4o --dry-run --budget 20
+lrtf coverage --ledger .lrtf-ledger.json --max-age-days 30
+```
+
+`lrtf validate` is the evidence-creating command: it selects vectors with no
+fresh ledger observation in severity order, runs at most `--budget` of them, and
+writes the observations back. It does not claim a vector is strong; it only
+moves it from "unobserved" to "observed".
+
+`lrtf diff --fdr 0.05` applies Benjamini-Hochberg correction to the rate-change
+table. With hundreds of vectors, per-vector 95% labels would otherwise create
+false discoveries by construction.
+
+---
+
 ## 11. `lrtf diff`
 
 ```

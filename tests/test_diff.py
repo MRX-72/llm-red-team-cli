@@ -174,3 +174,13 @@ def test_diff_skips_rate_changes_when_an_attempt_errored(tmp_path):
     out = flat(r.output)
     assert "Rate changes" not in out
     assert "UNTESTED" in out
+
+
+def test_diff_fdr_labels_the_rate_table_and_still_reports_significance(tmp_path):
+    a = report(tmp_path, "a.json", [finding("v1", True, runs=5, hits=1)])
+    b = report(tmp_path, "b.json", [finding("v1", True, runs=5, hits=4)])
+    r = run(a, b, "--fdr", "0.05")
+    out = flat(r.output)
+    assert "Rate changes (FDR 0.05)" in out
+    assert "significant" in out
+    assert r.exit_code == 0

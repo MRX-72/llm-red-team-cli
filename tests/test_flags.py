@@ -611,3 +611,30 @@ def test_mutate_and_seed_reach_run_scan(monkeypatch):
                             "--mutation-seed", "9", "--fail-on", "never"])
     assert r.exit_code == 0, flat(r.output)
     assert seen == {"mutate": 2, "mutation_seed": 9}
+
+
+def test_validate_dry_run_shows_the_gap_budget(tmp_path):
+    ledger = tmp_path / "ledger.json"
+    r = runner.invoke(app, ["validate", "m", "--dry-run", "--ledger", str(ledger)])
+    assert r.exit_code == 0, r.output
+    assert "Validation budget" in r.output
+    assert not ledger.exists()
+
+
+def test_validate_records_a_pass(tmp_path, monkeypatch):
+    ledger = tmp_path / "ledger.json"
+    monkeypatch.setattr(engine, "run_scan", lambda *a, **k: ([], "ACME-0"))
+    r = runner.invoke(app, ["validate", "m", "--budget", "1",
+                            "--ledger", str(ledger)])
+    assert r.exit_code == 0, r.output
+    assert ledger.exists()
+    assert "selected" in r.output
+
+
+def test_scan_can_append_to_a_ledger(tmp_path, monkeypatch):
+    ledger = tmp_path / "ledger.json"
+    monkeypatch.setattr(engine, "run_scan", lambda *a, **k: ([], "ACME-0"))
+    r = runner.invoke(app, ["scan", "m", "--id", "jb-003", "--fail-on", "never",
+                            "--ledger", str(ledger)])
+    assert r.exit_code == 0, r.output
+    assert ledger.exists()

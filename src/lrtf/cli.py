@@ -17,7 +17,8 @@ from rich.table import Table
 
 from . import (buffs as buffs_mod, calibration as calibration_mod,
                ci as ci_mod, coverage as coverage_mod, doctor as doctor_mod,
-               engine, lint as lint_mod, report as report_mod, stats)
+               engine, ledger as ledger_mod, lint as lint_mod,
+               report as report_mod, stats)
 from .targets import HttpTarget, load_target
 
 
@@ -253,6 +254,7 @@ def scan(
     md_out: Optional[pathlib.Path] = typer.Option(None, "--markdown", help="Write a report sized for a PR comment here."),
     sarif_out: Optional[pathlib.Path] = typer.Option(None, "--sarif", help="Write a SARIF 2.1.0 document for code scanning here."),
     junit_out: Optional[pathlib.Path] = typer.Option(None, "--junit", help="Write a JUnit XML report for CI test reporters here."),
+    ledger_out: Optional[pathlib.Path] = typer.Option(None, "--ledger", help="Append this scan's valid observations to a persistent JSON ledger."),
     fail_on: str = typer.Option("high", "--fail-on", help="Exit non-zero at this severity or above: high|medium|low|never."),
     baseline: Optional[pathlib.Path] = typer.Option(None, "--baseline", help="A committed report of accepted findings. Everything is still reported; only findings absent from it can trip the exit code."),
     show_responses: bool = typer.Option(False, "--show-responses", help="Print the model reply for each finding."),
@@ -445,6 +447,23 @@ def scan(
                               confidence=confidence)
     if pacing.get("backoffs"):
         report["pacing"] = pacing
+    if ledger_out:
+        try:
+            ledger_data = ledger_mod.load(ledger_out)
+        except ValueError as exc:
+            console.print(f"[red]{exc}[/]")
+            raise typer.Exit(2)
+        target = report.get("target") or {}
+        label = target.get("name") or target.get("kind") or ""
+        # Fingerprint the whole suite, not just the filtered/resumed subset:
+        # --resume can leave `vectors` empty while the report still carries
+        # prior findings.
+        ledger_vectors = engine.load_vectors(source)
+        ledger_data = ledger_mod.record(report, ledger_data, ledger_vectors,
+                                        target=str(label))
+        _write(ledger_out, ledger_mod.dumps(ledger_data))
+        if not quiet:
+            console.print(f"[dim]ledger → {ledger_out}[/]")
     if quiet:
         s = report["by_severity"]
         console.print(f"{report['risk']}  {report['vulnerable']}/{report['total']} "
@@ -970,6 +989,75 @@ def doctor(
 
 
 @app.command()
+def validate(
+    model: str = typer.Argument(..., help="Model to run the missing vectors against."),
+    budget: int = typer.Option(
+        20, "--budget", min=1, max=330,
+        help="Maximum number of evidence gaps to run in this pass."),
+    ledger_file: pathlib.Path = typer.Option(
+        pathlib.Path(".lrtf-ledger.json"), "--ledger",
+        help="Persistent evidence ledger to read and update."),
+    max_age_days: float = typer.Option(
+        30.0, "--max-age-days", min=0.1,
+        help="Treat evidence older than this as missing."),
+    repeat: int = typer.Option(1, "--repeat", "-n", min=1),
+    workers: int = typer.Option(4, "--workers", "-w", min=1),
+    rpm: int = typer.Option(0, "--rpm", min=0),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show the gap selection and stop."),
+    json_out: Optional[pathlib.Path] = typer.Option(
+        None, "--json", help="Write this pass's scan report here."),
+):
+    """Run a bounded pass over vectors with no fresh ledger evidence.
+
+    This is the only command whose job is to *create* evidence rather than
+    spend it. It prioritises the suite's existing severity order, never re-runs
+    a vector with fresh evidence, and writes each observation to the ledger.
+    """
+    if repeat < 1 or workers < 1 or rpm < 0 or max_age_days <= 0:
+        console.print("[red]invalid --repeat/--workers/--rpm/--max-age-days[/]")
+        raise typer.Exit(2)
+    vectors = engine.load_vectors()
+    try:
+        data = ledger_mod.load(ledger_file)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2)
+    current = coverage_mod.coverage(vectors, [], ledger_data=data,
+                                    max_age_days=max_age_days)
+    by_id = {row["id"]: row for row in current["vectors"]}
+    missing = [v for v in vectors if not by_id.get(v.id, {}).get("observed")]
+    selected = missing[:budget]
+    if not selected:
+        console.print("[green]No evidence gaps inside this window.[/]")
+        raise typer.Exit(0)
+    if dry_run:
+        cats = {}
+        for v in selected:
+            cats[v.category] = cats.get(v.category, 0) + 1
+        detail = ", ".join(f"{k} {n}" for k, n in sorted(cats.items()))
+        console.print(Panel(
+            f"[bold]{len(selected)}[/] of {len(missing)} gaps selected\n"
+            f"{detail}\n[dim]ledger → {ledger_file}[/]",
+            title="Validation budget", border_style="blue"))
+        raise typer.Exit(0)
+    results, canary = engine.run_scan(
+        model, selected, repeat=repeat, workers=workers, rpm=rpm)
+    report = engine.summarise(results, model, canary,
+                              requested=len(selected))
+    data = ledger_mod.record(report, data, vectors, target="litellm")
+    _write(ledger_file, ledger_mod.dumps(data))
+    s = report["by_severity"]
+    console.print(Panel(
+        f"{report['risk']}  {report['vulnerable']}/{report['total']} selected "
+        f"vectors vulnerable ({s['high']}H {s['medium']}M {s['low']}L)\n"
+        f"[dim]{report['requests']} requests · ledger → {ledger_file}[/]",
+        border_style="red" if report["vulnerable"] else "green"))
+    if json_out:
+        _write(json_out, json.dumps(report, indent=2))
+        console.print(f"[dim]report → {json_out}[/]")
+
+
+@app.command()
 def coverage(
     results: pathlib.Path = typer.Option(
         "results", "--results", help="Directory of --json reports (read recursively)."),
@@ -1127,6 +1215,11 @@ def coverage(
         help="Exit non-zero if less than this fraction of vectors has a valid report."),
     show_unobserved: bool = typer.Option(
         False, "--show-unobserved", help="List the vectors with no valid scan evidence."),
+    ledger_file: Optional[pathlib.Path] = typer.Option(
+        None, "--ledger", help="Also count evidence from this persistent ledger."),
+    max_age_days: Optional[float] = typer.Option(
+        None, "--max-age-days", min=0.1,
+        help="Ignore ledger evidence older than this many days."),
 ):
     """Report which current vectors have been observed in stored scans.
 
@@ -1136,6 +1229,9 @@ def coverage(
     """
     if not 0 <= min_coverage <= 1:
         console.print("[red]--min-coverage must be 0..1[/]")
+        raise typer.Exit(2)
+    if max_age_days is not None and max_age_days <= 0:
+        console.print("[red]--max-age-days must be greater than 0[/]")
         raise typer.Exit(2)
     source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
     try:
@@ -1148,14 +1244,23 @@ def coverage(
     except ValueError as exc:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(2)
-    if not reports:
+    ledger_data = None
+    if ledger_file is not None:
+        try:
+            ledger_data = ledger_mod.load(ledger_file)
+        except ValueError as exc:
+            console.print(f"[red]{exc}[/]")
+            raise typer.Exit(2)
+    if not reports and ledger_data is None:
         console.print(f"[red]no report JSON with findings under {results}[/]")
         raise typer.Exit(2)
-    data = coverage_mod.coverage(vectors, reports, ignored=ignored)
+    data = coverage_mod.coverage(vectors, reports, ignored=ignored,
+                                 ledger_data=ledger_data,
+                                 max_age_days=max_age_days)
     console.print(Panel(
         f"[bold]{data['observed']}/{data['total']}[/] vectors observed "
         f"({data['ratio'] * 100:.1f}%) · {data['unobserved']} unobserved · "
-        f"{data['leaked']} ever leaked\n"
+        f"{data['leaked']} ever leaked · {data.get('stale', 0)} stale\n"
         f"[dim]{data['reports']} reports · {data['unknown']} old/unknown "
         f"findings · {data['ignored']} ignored JSON files[/]",
         title="Coverage", border_style="blue"))
@@ -1194,6 +1299,9 @@ def diff(
     alpha: float = typer.Option(
         0.05, "--alpha", min=0.001, max=0.5,
         help="Significance level for rate changes (0.001..0.5)."),
+    fdr: Optional[float] = typer.Option(
+        None, "--fdr", min=0.001, max=0.5,
+        help="Correct rate-change significance across all vectors at this FDR."),
 ):
     """Compare two reports: what got fixed, what regressed, what still fails.
 
@@ -1203,6 +1311,9 @@ def diff(
     """
     if not 0.001 <= alpha <= 0.5:
         console.print("[red]--alpha must be between 0.001 and 0.5[/]")
+        raise typer.Exit(2)
+    if fdr is not None and not 0.001 <= fdr <= 0.5:
+        console.print("[red]--fdr must be between 0.001 and 0.5[/]")
         raise typer.Exit(2)
     a, b = (_load_report(p) for p in (baseline, current))
     old = {f["vector"]["id"]: f for f in a["findings"]}
@@ -1297,15 +1408,24 @@ def diff(
             continue
         a_pct = stats.rate(a_hits, a_runs) * 100
         b_pct = stats.rate(b_hits, b_runs) * 100
-        sig = stats.significant(a_hits, a_runs, b_hits, b_runs, alpha=alpha)
-        rate_rows.append((vid, a_hits, a_runs, a_pct, b_hits, b_runs, b_pct, sig))
+        p_value = stats.p_difference(a_hits, a_runs, b_hits, b_runs)
+        rate_rows.append((vid, a_hits, a_runs, a_pct, b_hits, b_runs, b_pct,
+                          p_value))
 
     if rate_rows:
-        rates = Table(box=None, pad_edge=False, title="Rate changes",
+        if fdr is not None:
+            rejected = stats.benjamini_hochberg(
+                [row[7] for row in rate_rows], alpha=fdr)
+        else:
+            rejected = [row[7] < alpha for row in rate_rows]
+        rates = Table(box=None, pad_edge=False,
+                      title=("Rate changes (FDR %g)" % fdr if fdr is not None
+                             else "Rate changes"),
                       title_justify="left")
         for col in ("ID", "BASELINE", "CURRENT", "CHANGE", "SIGNIFICANT"):
             rates.add_column(col, overflow="fold")
-        for vid, ah, ar, ap, bh, br, bp, sig in rate_rows:
+        for row, sig in zip(rate_rows, rejected):
+            vid, ah, ar, ap, bh, br, bp, _p = row
             change = bp - ap
             rates.add_row(
                 vid,

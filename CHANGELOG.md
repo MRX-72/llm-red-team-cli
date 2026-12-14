@@ -51,6 +51,15 @@
 - `lrtf doctor MODEL` for provider conformance: one request, latency, text,
   usage keys and optional tool-call parsing, with `--strict` for warnings.
 
+- `--ledger PATH` on `scan`, plus `lrtf validate MODEL --budget N`: a
+  persistent per-vector evidence ledger with suite fingerprints, timestamps,
+  mutation lineage and budgeted revalidation of stale or unobserved vectors.
+- `lrtf coverage --ledger ... --max-age-days ...` merges ledger evidence with
+  stored reports and counts stale evidence separately.
+- `stats.p_difference` and `stats.benjamini_hochberg`; `lrtf diff --fdr` corrects
+  rate-change significance across every vector instead of testing each one at
+  95% in isolation.
+
 ### Fixed
 
 - A vector file with a YAML syntax error printed a PyYAML traceback.

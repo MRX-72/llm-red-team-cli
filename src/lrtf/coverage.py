@@ -16,6 +16,7 @@ import json
 from pathlib import Path
 from typing import Iterable
 
+from . import ledger as ledger_mod
 from .engine import Vector
 
 
@@ -56,8 +57,10 @@ def load_reports(root: str | Path) -> tuple[list[dict], int]:
 
 
 def coverage(vectors: Iterable[Vector], reports: Iterable[dict],
-             ignored: int = 0) -> dict:
-    """Summarise which current vectors appear in valid stored findings."""
+             ignored: int = 0, ledger_data: dict | None = None,
+             max_age_days: float | None = None) -> dict:
+    """Summarise which current vectors have valid stored or ledger evidence."""
+    vectors = list(vectors)
     rows: dict[str, dict] = {}
     for vector in vectors:
         rows[vector.id] = {
@@ -102,6 +105,27 @@ def coverage(vectors: Iterable[Vector], reports: Iterable[dict],
             if scanned > row["last_seen"]:
                 row["last_seen"] = scanned
 
+    stale = 0
+    if ledger_data is not None:
+        suite = ledger_mod.suite_fingerprint(vectors)
+        stale = ledger_mod.stale_count(ledger_data, vectors,
+                                       max_age_days=max_age_days)
+        for vid, observations in ledger_mod.observations(
+                ledger_data, max_age_days=max_age_days, suite=suite).items():
+            row = rows.get(vid)
+            if row is None:
+                continue
+            for obs in observations:
+                row["observations"] += 1
+                model = str(obs.get("model") or "")
+                if model:
+                    row["models"].add(model)
+                if obs.get("vulnerable"):
+                    row["leaked"] = True
+                scanned = str(obs.get("scanned_at") or "")
+                if scanned > row["last_seen"]:
+                    row["last_seen"] = scanned
+
     categories: dict[str, dict] = {}
     for row in rows.values():
         cat = categories.setdefault(row["category"], {
@@ -137,6 +161,7 @@ def coverage(vectors: Iterable[Vector], reports: Iterable[dict],
         "reports": counted,
         "ignored": ignored,
         "unknown": unknown,
+        "stale": stale,
         "categories": [categories[k] for k in sorted(categories)],
         "vectors": detail,
     }
