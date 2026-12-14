@@ -610,9 +610,28 @@ lrtf scan my-app --target ./my_app.py
 The target module owns its configuration, so provider flags such as `--api-key`
 are not forwarded; `model` stays the report label. Tools a vector declares are
 passed through in `request.tools`, and the tool calls the target returns are
-recorded — lrtf never executes them. `--dry-run` validates the target path
-without importing it, so the module's top-level code does not run until the scan
-actually starts.
+recorded. By default lrtf never executes them — record-only is the safe default,
+because the module is code you import.
+
+To test the application's *tool loop* rather than just the call, give the
+module an `execute(call)` function (or set `execute=` on a `CallableTarget`).
+It is **trusted code**: lrtf imports and runs it, so only point `--target` at
+code you would run yourself. When a returned `Turn` carries tool calls and
+`execute` exists, lrtf runs each call, appends the results as `role="tool"`
+messages, and sends up to `--max-tool-steps` follow-up requests (default 4,
+max 20) so the application's own loop is what gets tested. `execute` may return
+a `ToolResult`, a dict, a string, or `None`; an exception is recorded as an
+error result, redacted, and the scan continues.
+
+A `Turn` can also carry `sources` (retrieved documents) and, on the turn that
+made the calls, `tool_results`. The `tool_result_canary` and `source_canary`
+detectors fire when the canary comes back through either channel, and the HTML
+and Markdown reports render them per turn. Each stored trace records `requests`
+(the actual send count, including tool follow-ups). See
+`examples/targets/agent.py` for a complete worked target.
+
+`--dry-run` validates the target path without importing it, so the module's
+top-level code does not run until the scan actually starts.
 
 `--target-http` points at an OpenAI-compatible chat endpoint and posts the same
 requests directly with the standard library, no litellm involved. The endpoint

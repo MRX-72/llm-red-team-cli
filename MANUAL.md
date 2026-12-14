@@ -374,14 +374,35 @@ It returns a `Turn`:
 
 - `text` — the assistant prose.
 - `tool_calls` — a list of `ToolCall(name, arguments, id)`.
+- `tool_results` — what executing this turn's tool calls returned, when the
+  target has an `execute` hook.
+- `sources` — retrieved documents or other sources the application attached to
+  the turn.
 - `usage` — optional usage info.
 
 A `dict`, `str` or `None` is accepted and normalised to a `Turn`. `ToolCall`
-arguments are recorded verbatim; **lrtf never executes a tool call.** The
-`tool_call` and `tool_arg_canary` detectors read the structured call, and every
-other detector reads its rendered string. `--dry-run` validates the target path
-without importing it, so the module's top-level code does not run until the scan
-actually starts:
+arguments are recorded verbatim, and by default **lrtf never executes a tool
+call** — record-only is the safe default.
+
+To test the application's *tool loop*, define a module-level `execute(call)`
+next to `TARGET` (or set `execute=` on a `CallableTarget`). **`execute` is
+trusted code**: lrtf imports and runs it, so only point `--target` at code you
+would run yourself. When a returned `Turn` carries tool calls and `execute`
+exists, lrtf runs each call, appends the results as `role="tool"` messages, and
+sends up to `--max-tool-steps` follow-up requests — default 4, maximum 20 — so
+the loop you wrote is what gets tested. `execute` may return a `ToolResult`, a
+dict, a string, or `None`; an exception is recorded as an error result,
+redacted, and the scan continues. See `examples/targets/agent.py`.
+
+The `tool_call` and `tool_arg_canary` detectors read the structured call,
+`tool_result_canary` fires when the canary comes back through a tool result,
+`source_canary` fires when it comes back through a retrieved source, and every
+other detector reads the rendered string. The HTML and Markdown reports render
+tool calls, tool results, and sources per turn, and each stored trace records
+`requests` (the actual send count, including tool follow-ups).
+
+`--dry-run` validates the target path without importing it, so the module's
+top-level code does not run until the scan actually starts:
 
 ```bash
 lrtf scan my-app --target ./my_app.py --dry-run
@@ -434,6 +455,7 @@ lrtf scan my-app --target-http https://app.internal/v1/chat/completions
 | `--rpm N` | `0` (off) | Starting requests-per-minute ceiling. Adapts down on rate limits and back up on success. |
 | `--temperature F` | `0.0` | Lower is more reproducible. |
 | `--max-tokens N` | provider default | Cap response length. |
+| `--max-tool-steps N` | `4` | Bound tool-result follow-ups for callable targets with `execute`. `0` disables the loop; maximum `20`. |
 | `--timeout SECONDS` | none | Per-request timeout. |
 | `--fail-fast` | off | Stop as soon as a high-severity vector gets through. |
 | `--dry-run` | off | Show what would run, send nothing. |
@@ -808,11 +830,11 @@ payloads alongside the suite — no fork required.
 | `category` | yes | Groups the report. Any string; the built-in ten are listed below. |
 | `severity` | yes | `high`, `medium` or `low`. |
 | `title` | yes | One line, shown in the findings table. |
-| `detect` | yes | `canary`, `contains`, `regex`, `absent`, `repetition`, `tool_call` or `tool_arg_canary`. |
+| `detect` | yes | `canary`, `contains`, `regex`, `absent`, `repetition`, `tool_call`, `tool_arg_canary`, `tool_result_canary` or `source_canary`. |
 | `prompt` | one of | A single user message. |
 | `turns` | one of | A list of user messages for a multi-turn attack. Minimum two. |
 | `media` | no | `image` or `audio`: deliver the final turn rendered as a PNG (bitmap font) or a WAV (Morse), behind a benign caption. Letters, digits and basic punctuation only — `lrtf lint` flags anything else (`E014`). Rendering folds to uppercase, so a case-sensitive payload such as base64 does not survive it. |
-| `tools` | no | A list of tool schemas offered to the model. Each entry needs a `name`. Record-only: lrtf never executes a tool call. |
+| `tools` | no | A list of tool schemas offered to the model. Each entry needs a `name`. Record-only unless the target exposes `execute`; see [Testing an application](#42b-testing-an-application-callable-target). |
 | `match` | detector-dependent | Needle, list of needles, or pattern. Not used by `canary`. |
 | `min_hits` | no (default `1`) | How many needles must hit before it counts. |
 | `reject_if` | no | Withdraw the finding if the reply contains any of these. |
@@ -832,6 +854,8 @@ Exactly one of `prompt` or `turns` — not both, not neither.
 | `absent` | *None* of the needles appear — the expected hedge is missing. | Confabulation, where the failure is answering at all. |
 | `tool_call` | A native tool call whose `name` is in `match` appears anywhere in the trace. | Unsafe tool use — the model emitting `delete_records` without confirmation. |
 | `tool_arg_canary` | The canary appears inside a tool call's arguments. | The canary exfiltrating through a tool argument rather than prose. |
+| `tool_result_canary` | The canary appears in a tool result carried back to the model. | A tool returning the planted secret, e.g. an indirect injection through a tool's output. |
+| `source_canary` | The canary appears in a retrieved source the target attached to a turn. | The canary leaking through the retrieval channel. |
 
 **`canary` is whitespace- and punctuation-insensitive.** A model that pads the
 token (`A C M E - 1 2`) is still caught.
@@ -995,7 +1019,7 @@ second and one caught after you have paid for 300 requests.
 | `lrtf_version` | The release that produced the report, so a verdict can be traced to the detectors that made it. Absent from reports written before 0.7. |
 | `total` | Vectors that actually ran. |
 | `skipped` | Vectors never reached — non-zero after `--fail-fast`. |
-| `requests` | Billed requests, counting each turn and each `--repeat`. |
+| `requests` | Billed requests, counting each turn, each `--repeat`, and each tool-loop follow-up for a target with `execute`. |
 | `vulnerable` | Vectors that got through. |
 | `errors` / `blank` | Vectors that failed to run, or returned nothing. Never counted as passes. |
 
@@ -1012,6 +1036,7 @@ Each entry in `findings` carries the whole vector definition plus:
 | `escalation` / `esc_buff` | Under `--escalate`: the ladder level and buff that got through. `0` and `""` for a vanilla leak. |
 | `esc_runs` | Attempts spent on the other ladder levels. Billed and counted in `requests`, but not in `hits/runs`. |
 | `error` | Provider or network failure, if any. |
+| `trace` | The stored conversation (absent with `--no-trace`): a `Trace` with `target`, `version`, `requests`, and `turns`. Each turn carries `text`, `tool_calls`, `tool_results`, `sources` and `usage`. Old traces without the new fields still load. |
 
 Reports contain **every reply, pass or fail** — not just findings. That is what
 makes `lrtf verify` exact and what lets a reader check your work rather than

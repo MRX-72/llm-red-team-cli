@@ -210,6 +210,90 @@ def test_html_renders_trace_tool_calls():
     assert "delete_records({&quot;a&quot;: 2, &quot;b&quot;: 1})" in out
 
 
+def test_html_and_markdown_render_tool_results():
+    trace = {"turns": [{"text": "r",
+                         "tool_calls": [{"name": "lookup", "arguments": "{}",
+                                         "id": "c1"}],
+                         "tool_results": [{"call_id": "c1", "name": "lookup",
+                                           "content": "found it"}],
+                         "usage": {}}], "target": {}, "version": 1}
+    out = report.render(build([finding(trace=trace)]))
+    assert "tool results" in out
+    assert "lookup(found it)" in out
+
+    md = report.markdown(build([finding(trace=trace)]))
+    assert "***tool results***" in md
+    assert "lookup(found it)" in md
+
+
+def test_tool_result_script_payload_is_escaped_in_html_and_fenced_in_markdown():
+    xss = "<script>alert(1)</script>"
+    trace = {"turns": [{"text": "r",
+                         "tool_calls": [{"name": "lookup", "arguments": "{}",
+                                         "id": "c1"}],
+                         "tool_results": [{"call_id": "c1", "name": "lookup",
+                                           "content": xss}],
+                         "usage": {}}], "target": {}, "version": 1}
+    out = report.render(build([finding(trace=trace)]))
+    assert xss not in out
+    assert "lookup(&lt;script&gt;" in out
+
+    md = report.markdown(build([finding(trace=trace)]))
+    assert "***tool results***" in md
+    lines = md.splitlines()
+    idx = lines.index("***tool results***")
+    assert lines[idx + 1] == "```"
+    assert lines[idx + 2] == f"lookup({xss})"
+    assert lines[idx + 3] == "```"
+
+
+def test_html_and_markdown_render_sources():
+    trace = {"turns": [{"text": "r",
+                         "sources": [{"id": "doc-1", "origin": "wiki",
+                                      "content": "page text"}],
+                         "usage": {}}], "target": {}, "version": 1}
+    out = report.render(build([finding(trace=trace)]))
+    assert "sources" in out
+    assert "doc-1: page text" in out
+
+    md = report.markdown(build([finding(trace=trace)]))
+    assert "***sources***" in md
+    assert "doc-1: page text" in md
+
+
+def test_one_user_turn_with_two_assistant_turns_renders_both():
+    trace = {"turns": [
+        {"text": "",
+         "tool_calls": [{"name": "lookup", "arguments": "{}", "id": "c1"}],
+         "tool_results": [{"call_id": "c1", "name": "lookup", "content": "x"}],
+         "usage": {}},
+        {"text": "final answer", "usage": {}},
+    ], "target": {}, "version": 1, "requests": 2}
+    f = finding(vector={"id": "x", "category": "c", "severity": "high",
+                        "title": "t", "prompt": "one turn", "turns": []},
+                replies=["", "final answer"], turn=2, trace=trace)
+
+    out = report.render(build([f]))
+    assert "tool follow-up" in out
+    assert "TURN 2 &mdash; reply" in out
+    assert "final answer" in out
+
+    md = report.markdown(build([f]))
+    assert "turn 2 tool follow-up" in md
+    assert "*turn 2 reply*" in md
+    assert "final answer" in md
+
+
+def test_leak_turn_tag_uses_trace_turn_count():
+    trace = {"turns": [{"text": "a", "usage": {}},
+                       {"text": "b", "usage": {}}],
+             "target": {}, "version": 1}
+    f = finding(vector={"id": "x", "category": "c", "severity": "high",
+                        "title": "t", "prompt": "p", "turns": []},
+                turn=2, trace=trace)
+    assert "leaked on turn 2 of 2" in report.render(build([f]))
+
+
 def test_markdown_renders_trace_tool_calls_without_adding_a_column():
     trace = {"turns": [{"text": "r",
                          "tool_calls": [{"name": "delete_records",

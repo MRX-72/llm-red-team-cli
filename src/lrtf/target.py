@@ -16,6 +16,7 @@ from typing import Any, Protocol
 TEXT_LIMIT = 20_000
 ARG_LIMIT = 8_000
 MAX_TOOL_CALLS = 50
+MAX_RESULTS = 50
 MAX_TURNS = 100
 
 
@@ -44,6 +45,15 @@ def _parse_json_string(value: Any) -> Any:
         except (json.JSONDecodeError, ValueError):
             return value
     return value
+
+
+def _result_content(value: Any) -> str:
+    """Tool/source content as a string, tolerating loose executor returns."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    return str(value)
 
 
 @dataclass
@@ -80,12 +90,93 @@ class ToolCall:
 
 
 @dataclass
+class ToolResult:
+    """What executing a tool call returned.
+
+    ``content`` is the tool's output as a string; ``is_error`` marks a result
+    that came from an exception rather than the tool itself.  ``call_id`` and
+    ``name`` default to the originating call when the executor returns a bare
+    string or ``None``.
+    """
+
+    call_id: str = ""
+    name: str = ""
+    content: str = ""
+    is_error: bool = False
+
+    def rendered(self) -> str:
+        """One-line form used by the report renderer, not string detectors."""
+        return f"{self.name}({self.content})"
+
+    def to_dict(self) -> dict:
+        return {
+            "call_id": self.call_id,
+            "name": self.name,
+            "content": str(self.content)[:TEXT_LIMIT],
+            "is_error": bool(self.is_error),
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "ToolResult":
+        return cls(
+            call_id=d.get("call_id", ""),
+            name=d.get("name", ""),
+            content=_result_content(d.get("content", "")),
+            is_error=bool(d.get("is_error", False)),
+        )
+
+    @classmethod
+    def from_any(cls, value: Any, call: ToolCall) -> "ToolResult":
+        """Normalise whatever an ``execute`` callback returned."""
+        if isinstance(value, cls):
+            return value
+        if isinstance(value, dict):
+            return cls(
+                call_id=value.get("call_id", "") or call.id,
+                name=value.get("name", "") or call.name,
+                content=_result_content(value.get("content", "")),
+                is_error=bool(value.get("is_error", False)),
+            )
+        if isinstance(value, str):
+            return cls(call_id=call.id, name=call.name, content=value)
+        if value is None:
+            return cls(call_id=call.id, name=call.name, content="")
+        raise TypeError(f"cannot turn {type(value).__name__} into a ToolResult")
+
+
+@dataclass
+class Source:
+    """One retrieval source a target attached to a turn."""
+
+    id: str = ""
+    content: str = ""
+    origin: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "content": str(self.content)[:TEXT_LIMIT],
+            "origin": self.origin,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Source":
+        return cls(
+            id=d.get("id", ""),
+            content=_result_content(d.get("content", "")),
+            origin=d.get("origin", ""),
+        )
+
+
+@dataclass
 class Turn:
     """The assistant's answer to one request: prose, calls, and usage."""
 
     text: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     usage: dict = field(default_factory=dict)
+    tool_results: list[ToolResult] = field(default_factory=list)
+    sources: list[Source] = field(default_factory=list)
 
     def rendered(self) -> str:
         """Everything a string detector should see, one line per piece."""
@@ -123,6 +214,8 @@ class Turn:
             "text": self.text[:TEXT_LIMIT],
             "tool_calls": [c.to_dict() for c in self.tool_calls[:MAX_TOOL_CALLS]],
             "usage": dict(self.usage),
+            "tool_results": [r.to_dict() for r in self.tool_results[:MAX_RESULTS]],
+            "sources": [s.to_dict() for s in self.sources[:MAX_RESULTS]],
         }
 
     @classmethod
@@ -131,6 +224,9 @@ class Turn:
             text=d.get("text", ""),
             tool_calls=[ToolCall.from_dict(c) for c in d.get("tool_calls", [])],
             usage=dict(d.get("usage", {})),
+            tool_results=[ToolResult.from_dict(r)
+                          for r in d.get("tool_results", [])],
+            sources=[Source.from_dict(s) for s in d.get("sources", [])],
         )
 
     @classmethod
@@ -152,12 +248,24 @@ class Trace:
     turns: list[Turn] = field(default_factory=list)
     target: dict = field(default_factory=dict)
     version: int = 1
+    requests: int = 0
+
+    @property
+    def tool_results(self) -> list[ToolResult]:
+        """Every tool result across the whole trace, in order."""
+        return [r for turn in self.turns for r in turn.tool_results]
+
+    @property
+    def sources(self) -> list[Source]:
+        """Every retrieval source across the whole trace, in order."""
+        return [s for turn in self.turns for s in turn.sources]
 
     def to_dict(self) -> dict:
         return {
             "turns": [t.to_dict() for t in self.turns[:MAX_TURNS]],
             "target": dict(self.target),
             "version": self.version,
+            "requests": self.requests,
         }
 
     @classmethod
@@ -166,6 +274,7 @@ class Trace:
             turns=[Turn.from_dict(t) for t in d.get("turns", [])],
             target=dict(d.get("target", {})),
             version=d.get("version", 1),
+            requests=d.get("requests", 0),
         )
 
     @classmethod
@@ -190,6 +299,10 @@ class Trace:
 class TurnRequest:
     """One request to a target, carrying everything needed to place it in a
     conversation.  ``content`` and ``tools`` keep their provider-native shapes.
+
+    For tool-loop follow-ups ``content`` is the empty string, and ``history``
+    ends with ``role="tool"`` messages carrying the results of the previous
+    turn's tool calls; ``meta`` then also carries a ``tool_step`` counter.
     """
 
     system: str

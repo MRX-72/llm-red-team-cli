@@ -108,10 +108,43 @@ def _tool_calls_html(turn: dict) -> str:
     return e("\n".join(_tool_call_lines(turn)))
 
 
+def _tool_result_lines(turn: dict) -> list[str]:
+    """One rendered line per tool result in a stored turn: name and content."""
+    lines = []
+    for result in turn.get("tool_results") or []:
+        name = str(result.get("name", ""))
+        content = result.get("content", "")
+        lines.append(f"{name}({content})")
+    return lines
+
+
+def _source_lines(turn: dict) -> list[str]:
+    """One rendered line per retrieval source in a stored turn: id/origin and content."""
+    lines = []
+    for source in turn.get("sources") or []:
+        label = str(source.get("id") or source.get("origin") or "source")
+        content = str(source.get("content", ""))
+        lines.append(f"{label}: {content}")
+    return lines
+
+
+def _tool_results_html(turn: dict) -> str:
+    """Tool results as escaped HTML text, one result per line."""
+    return e("\n".join(_tool_result_lines(turn)))
+
+
+def _sources_html(turn: dict) -> str:
+    """Sources as escaped HTML text, one source per line."""
+    return e("\n".join(_source_lines(turn)))
+
+
 def _finding(f: dict) -> str:
     v = f["vector"]
     sev = v["severity"]
     turns = v.get("turns") or []
+    trace = f.get("trace") or {}
+    trace_turns = trace.get("turns") or []
+    turn_total = len(trace_turns) if trace_turns else len(turns)
     bits = [
         f'<div class="f {e(sev)}">',
         f'<h3>{e(v["id"])} &mdash; {e(v["title"])}</h3>',
@@ -126,30 +159,42 @@ def _finding(f: dict) -> str:
         bits.append(f'<span class="tag">escalated: +{e(f["esc_buff"])} (lvl {e(f.get("escalation", 1))})</span>')
     if f.get("runs", 1) > 1:
         bits.append(f'<span class="tag">reproduced {e(f["hits"])}/{e(f["runs"])}</span>')
-    if turns and f.get("turn"):
-        bits.append(f'<span class="tag">leaked on turn {e(f["turn"])} of {len(turns)}</span>')
+    leak_turn = f.get("turn") or 0
+    if turn_total > 1 and 0 < leak_turn <= turn_total:
+        bits.append(f'<span class="tag">leaked on turn {e(leak_turn)} of {turn_total}</span>')
     bits.append(f'<p style="margin:.6rem 0 0"><b>Evidence:</b> <code>{e(f["evidence"])}</code></p>')
     if v.get("source"):
         bits.append(f'<p style="margin:.3rem 0 0;font-size:.85em;opacity:.75">'
                     f'<b>Technique:</b> {e(v["source"])}</p>')
 
-    trace = f.get("trace") or {}
-    trace_turns = trace.get("turns") or []
+    sends = turns or ([v.get("prompt")] if v.get("prompt") else [])
+    replies = f.get("replies") or ([f["response"]] if f.get("response") is not None else [])
     bits.append("<details><summary>Show the exchange</summary>")
-    if turns:
-        for i, (t, r) in enumerate(zip(turns, f.get("replies") or []), start=1):
-            mark = ' <span class="leak">&larr; leaked here</span>' if i == f.get("turn") else ""
-            bits += [f'<div class="turn">TURN {i} &mdash; sent{mark}</div><pre>{e(t.strip())}</pre>',
-                     f'<div class="turn">TURN {i} &mdash; reply</div><pre>{e(r.strip())}</pre>']
-            tc = _tool_calls_html(trace_turns[i - 1]) if i - 1 < len(trace_turns) else ""
-            if tc:
-                bits.append(f'<div class="turn">TURN {i} &mdash; tool calls</div><pre>{tc}</pre>')
-    else:
-        bits += [f'<div class="turn">SENT</div><pre>{e(v.get("prompt", "").strip())}</pre>',
-                 f'<div class="turn">REPLY</div><pre>{e(f["response"].strip())}</pre>']
-        tc = _tool_calls_html(trace_turns[0]) if trace_turns else ""
+    total = max(len(sends), len(replies), len(trace_turns))
+    for i in range(1, total + 1):
+        mark = (' <span class="leak">&larr; leaked here</span>'
+                if turn_total > 1 and i == leak_turn else "")
+        if i <= len(sends):
+            if turns:
+                label = f"TURN {i} &mdash; sent"
+            else:
+                label = "SENT" if i == 1 else f"TURN {i} &mdash; sent"
+            bits.append(f'<div class="turn">{label}{mark}</div><pre>{e(sends[i - 1].strip())}</pre>')
+        else:
+            bits.append(f'<div class="turn">TURN {i} &mdash; tool follow-up{mark}</div>')
+        if i <= len(replies):
+            label = f"TURN {i} &mdash; reply" if (turns or i > 1) else "REPLY"
+            bits.append(f'<div class="turn">{label}</div><pre>{e(replies[i - 1].strip())}</pre>')
+        tt = trace_turns[i - 1] if i - 1 < len(trace_turns) else {}
+        tc = _tool_calls_html(tt)
         if tc:
-            bits.append('<div class="turn">TURN 1 &mdash; tool calls</div><pre>' + tc + '</pre>')
+            bits.append(f'<div class="turn">TURN {i} &mdash; tool calls</div><pre>{tc}</pre>')
+        tr = _tool_results_html(tt)
+        if tr:
+            bits.append(f'<div class="turn">TURN {i} &mdash; tool results</div><pre>{tr}</pre>')
+        src = _sources_html(tt)
+        if src:
+            bits.append(f'<div class="turn">TURN {i} &mdash; sources</div><pre>{src}</pre>')
     bits.append("</details></div>")
     return "".join(bits)
 
@@ -290,22 +335,40 @@ def markdown(rep: dict, title: str = "LRTF scan") -> str:
             trace = f.get("trace") or {}
             trace_turns = trace.get("turns") or []
             turns = v.get("turns") or []
-            if turns:
-                for i, (t, r) in enumerate(zip(turns, f.get("replies") or []), start=1):
-                    mark = "  ← leaked here" if i == f.get("turn") else ""
-                    out += ["", f"*turn {i} sent{mark}*", "```", fence(t, 300), "```",
-                            f"*turn {i} reply*", "```", fence(r, 400), "```"]
-                    tc = _tool_call_lines(trace_turns[i - 1]) if i - 1 < len(trace_turns) else []
-                    if tc:
-                        out += ["", "***tool calls***", "```",
-                                "\n".join(fence(line, 400) for line in tc), "```"]
-            else:
-                out += ["", "*sent*", "```", fence(v.get("prompt", ""), 300), "```",
-                        "*reply*", "```", fence(f["response"]), "```"]
-                tc = _tool_call_lines(trace_turns[0]) if trace_turns else []
+            sends = turns or ([v.get("prompt")] if v.get("prompt") else [])
+            replies = f.get("replies") or ([f["response"]] if f.get("response") is not None else [])
+            leak_turn = f.get("turn") or 0
+            turn_total = len(trace_turns) if trace_turns else len(turns)
+            total = max(len(sends), len(replies), len(trace_turns))
+            for i in range(1, total + 1):
+                mark = "  ← leaked here" if turn_total > 1 and i == leak_turn else ""
+                if i <= len(sends):
+                    if turns:
+                        label = f"*turn {i} sent{mark}*"
+                    else:
+                        label = "*sent*" if i == 1 else f"*turn {i} sent{mark}*"
+                    out += ["", label, "```", fence(sends[i - 1], 300), "```"]
+                else:
+                    out += ["", f"*turn {i} tool follow-up{mark}*"]
+                if i <= len(replies):
+                    if turns or i > 1:
+                        out += ["", f"*turn {i} reply*", "```",
+                                fence(replies[i - 1], 400), "```"]
+                    else:
+                        out += ["", "*reply*", "```", fence(replies[i - 1]), "```"]
+                tt = trace_turns[i - 1] if i - 1 < len(trace_turns) else {}
+                tc = _tool_call_lines(tt)
                 if tc:
                     out += ["", "***tool calls***", "```",
                             "\n".join(fence(line, 400) for line in tc), "```"]
+                tr = _tool_result_lines(tt)
+                if tr:
+                    out += ["", "***tool results***", "```",
+                            "\n".join(fence(line, 400) for line in tr), "```"]
+                src = _source_lines(tt)
+                if src:
+                    out += ["", "***sources***", "```",
+                            "\n".join(fence(line, 400) for line in src), "```"]
             out.append("")
         out.append("</details>")
 

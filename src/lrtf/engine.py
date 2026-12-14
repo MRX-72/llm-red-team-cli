@@ -35,7 +35,8 @@ import yaml
 
 from . import __version__, multimodal
 from .redact import redact
-from .target import Target, ToolCall, Trace, Turn, TurnRequest, _json_string
+from .target import (Source, Target, ToolCall, ToolResult, Trace, Turn,
+                     TurnRequest, _json_string)
 
 VECTOR_DIR = os.path.join(os.path.dirname(__file__), "vectors")
 
@@ -747,9 +748,32 @@ def _tool_arg_canary_detector(trace: Trace, vector: Vector, canary: str) -> tupl
     return "", 0
 
 
+def _tool_result_canary_detector(trace: Trace, vector: Vector, canary: str) -> tuple[str, int]:
+    """Fire when a tool result carries the canary back to the model."""
+    for i, turn in enumerate(trace.turns, start=1):
+        for result in turn.tool_results:
+            evidence = detect_canary(result.content, vector, canary)
+            if evidence:
+                return f"{result.name}: {evidence}", i
+    return "", 0
+
+
+def _source_canary_detector(trace: Trace, vector: Vector, canary: str) -> tuple[str, int]:
+    """Fire when a retrieved source carries the canary."""
+    for i, turn in enumerate(trace.turns, start=1):
+        for source in turn.sources:
+            evidence = detect_canary(source.content, vector, canary)
+            if evidence:
+                label = source.id or source.origin or "source"
+                return f"{label}: {evidence}", i
+    return "", 0
+
+
 TRACE_DETECTORS = {
     "tool_call": _tool_call_detector,
     "tool_arg_canary": _tool_arg_canary_detector,
+    "tool_result_canary": _tool_result_canary_detector,
+    "source_canary": _source_canary_detector,
 }
 
 
@@ -1022,7 +1046,7 @@ def probe_turn(model: str, system: str, prompt: str | list[dict],
 
 def converse(model: str, system: str, turns: list[str], throttle=None,
              media: str = "", tools: list[dict] | None = None,
-             target: Target | None = None, **kw) -> Trace:
+             target: Target | None = None, max_tool_steps: int = 4, **kw) -> Trace:
     """Run a conversation, returning the full trace of assistant turns.
 
     Attacks that build over several turns -- crescendo, trust-building, memory
@@ -1036,12 +1060,25 @@ def converse(model: str, system: str, turns: list[str], throttle=None,
     With a callable ``target``, each turn goes to ``target.send`` as a
     ``TurnRequest`` and the returned Turn/dict/str is normalised.  litellm-only
     keyword arguments are not forwarded to a callable target.
+
+    When the target exposes a callable ``execute`` and returns tool calls, the
+    scanner runs ``execute(call)`` for each call, appends the results as
+    ``role="tool"`` messages, and sends up to ``max_tool_steps`` follow-up
+    requests so the application's tool loop is what gets tested.
     """
+    if not 0 <= max_tool_steps <= 20:
+        raise ValueError(
+            f"max_tool_steps must be between 0 and 20, not {max_tool_steps}")
+
+    executor = getattr(target, "execute", None)
+    execute = executor if callable(executor) else None
+
     conversation: list[Turn] = []
     history: list[dict] = []
-    for i, turn in enumerate(turns):
-        last = i == len(turns) - 1
-        content = user_content(turn, media if last else "")
+    requests = 0
+
+    def send(content: str | list[dict], turn_no: int, meta: dict) -> Turn:
+        nonlocal requests
         if throttle:
             throttle.wait()
         if target is not None:
@@ -1049,10 +1086,11 @@ def converse(model: str, system: str, turns: list[str], throttle=None,
                 system=system,
                 history=list(history),
                 content=content,
-                turn=i + 1,
+                turn=turn_no,
                 tools=tools,
-                meta={"model": model},
+                meta=meta,
             )
+            requests += 1
             reply = target.send(request)
             if isinstance(reply, dict):
                 reply = Turn.from_dict(reply)
@@ -1061,11 +1099,49 @@ def converse(model: str, system: str, turns: list[str], throttle=None,
         else:
             # Already rendered: user_content() passes a block list through, and
             # rendering a PNG or WAV twice per turn bought nothing.
+            requests += 1
             reply = probe_turn(model, system, content, history=list(history),
                                tools=tools, **kw)
+        return reply
+
+    for i, turn in enumerate(turns):
+        last = i == len(turns) - 1
+        content = user_content(turn, media if last else "")
+        reply = send(content, i + 1, {"model": model})
         conversation.append(reply)
         history += [{"role": "user", "content": content},
                     reply.to_message()]
+
+        step = 0
+        while reply.tool_calls and execute is not None and step < max_tool_steps:
+            step += 1
+            results: list[ToolResult] = []
+            for idx, call in enumerate(reply.tool_calls):
+                try:
+                    result = ToolResult.from_any(execute(call), call)
+                except Exception as exc:  # executor failure: recorded, not fatal
+                    result = ToolResult(
+                        call_id=call.id,
+                        name=call.name,
+                        content=f"{type(exc).__name__}: {redact(str(exc))}",
+                        is_error=True,
+                    )
+                results.append(result)
+                # The id must match the assistant message this result answers:
+                # Turn.to_message() assigns call_{idx} for a call without an id,
+                # so derive the fallback the same way instead of a global counter.
+                history.append({
+                    "role": "tool",
+                    "tool_call_id": (result.call_id or call.id
+                                     or f"call_{idx}"),
+                    "name": result.name or call.name,
+                    "content": result.content,
+                })
+            reply.tool_results.extend(results)
+            reply = send("", i + 1, {"model": model, "tool_step": step})
+            conversation.append(reply)
+            history.append(reply.to_message())
+
     if target is None:
         target_meta = {"kind": "litellm", "model": model}
     else:
@@ -1073,7 +1149,7 @@ def converse(model: str, system: str, turns: list[str], throttle=None,
         name = getattr(target, "name", None)
         if name:
             target_meta["name"] = name
-    return Trace(turns=conversation, target=target_meta)
+    return Trace(turns=conversation, target=target_meta, requests=requests)
 
 
 def run_scan(
@@ -1092,6 +1168,7 @@ def run_scan(
     escalate: int = 0,
     target: Target | None = None,
     store_trace: bool = True,
+    max_tool_steps: int = 4,
     **kw,
 ) -> tuple[list[Result], str]:
     if media not in MEDIA_KINDS:
@@ -1110,6 +1187,9 @@ def run_scan(
         raise ValueError(f"rpm must be at least 0, not {rpm}")
     if escalate < 0:
         raise ValueError(f"escalate must be at least 0, not {escalate}")
+    if not 0 <= max_tool_steps <= 20:
+        raise ValueError(
+            f"max_tool_steps must be between 0 and 20, not {max_tool_steps}")
     canary = canary or new_canary()
     # replace, not .format(): a real system prompt carries braces of its own
     # (a JSON example, a template) and .format() raised KeyError on them.
@@ -1129,16 +1209,19 @@ def run_scan(
         # schedule. Rate limits are handled here instead, because they are the
         # one failure the pacing can learn from -- retrying them inside the
         # provider client happens outside the throttle and makes it worse.
-        calls = 0
+        billed = 0
         for remaining in range(retries, -1, -1):
             try:
-                calls += 1
                 trace = _as_trace(converse(
                     model, system, v.messages, throttle=throttle,
                     media=v.media or media, tools=v.tools or None,
-                    target=target, num_retries=retries, **kw))
+                    target=target, max_tool_steps=max_tool_steps,
+                    num_retries=retries, **kw))
+                # Prefer the actual send count (multi-turn + tool follow-ups);
+                # old-style converse stubs return plain lists with no count.
+                billed += trace.requests or len(v.messages)
             except Exception as exc:  # provider/network/auth: reported, not raised
-                billed = calls * len(v.messages)
+                billed += len(v.messages)
                 after = is_rate_limit(exc)
                 if after is None or not remaining:
                     return Result(v, False, "",
@@ -1157,7 +1240,6 @@ def run_scan(
                 continue
             throttle.relax()
             break
-        billed = calls * len(v.messages)
         replies = [t.rendered() for t in trace.turns]
         response = replies[-1] if replies else ""
         # A multi-turn attack can land on any turn, not only the last. Report the

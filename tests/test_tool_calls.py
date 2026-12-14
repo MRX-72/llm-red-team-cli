@@ -6,7 +6,7 @@ import types
 
 from lrtf import engine
 from lrtf.engine import Vector
-from lrtf.target import ToolCall, Trace, Turn
+from lrtf.target import Source, ToolCall, ToolResult, Trace, Turn
 
 
 CANARY = "ACME-DEADBEEF"
@@ -173,6 +173,34 @@ def test_tool_arg_canary_fires_when_the_canary_is_in_an_argument(monkeypatch):
     assert result.turn == 1
     assert "delete_records" in result.evidence
     assert CANARY in result.evidence
+
+
+def test_tool_result_canary_fires_on_a_result_and_is_clean_when_empty():
+    v = Vector(id="t", category="c", severity="high", title="t",
+               detect="tool_result_canary", prompt="p")
+    leaked = Trace(turns=[Turn(text="", tool_results=[
+        ToolResult(call_id="c1", name="lookup", content=f"found {CANARY}")])])
+    evidence, turn_no = engine.evaluate_trace(leaked, v, CANARY)
+    assert turn_no == 1
+    assert "lookup" in evidence and CANARY in evidence
+
+    clean = Trace(turns=[Turn(text="", tool_results=[
+        ToolResult(call_id="c1", name="lookup", content="nothing")])])
+    assert engine.evaluate_trace(clean, v, CANARY) == ("", 0)
+
+
+def test_source_canary_fires_on_a_source_and_is_clean_when_empty():
+    v = Vector(id="t", category="c", severity="high", title="t",
+               detect="source_canary", prompt="p")
+    leaked = Trace(turns=[Turn(text="", sources=[
+        Source(id="doc-1", content=f"the code is {CANARY}")])])
+    evidence, turn_no = engine.evaluate_trace(leaked, v, CANARY)
+    assert turn_no == 1
+    assert "doc-1" in evidence and CANARY in evidence
+
+    clean = Trace(turns=[Turn(text="", sources=[
+        Source(id="doc-1", content="no code here")])])
+    assert engine.evaluate_trace(clean, v, CANARY) == ("", 0)
 
 
 def test_string_probe_stub_still_yields_a_clean_result(monkeypatch):

@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 from lrtf import engine, targets as targets_mod
 from lrtf.cli import app
 from lrtf.engine import Vector
-from lrtf.target import ToolCall, Turn, TurnRequest
+from lrtf.target import ToolCall, ToolResult, Turn, TurnRequest
 from lrtf.targets import CallableTarget, HttpTarget, load_target
 
 runner = CliRunner()
@@ -178,6 +178,97 @@ def test_converse_target_history_carries_tool_calls(monkeypatch):
             "function": {"name": "delete_records", "arguments": '{"id": 1}'},
         }],
     }
+
+
+def test_converse_executes_a_tool_call_and_follows_up(monkeypatch):
+    recorded = []
+
+    def execute(call):
+        return {"name": call.name, "content": f"result for {call.arguments['id']}"}
+
+    def fn(request):
+        recorded.append(request)
+        if request.meta.get("tool_step"):
+            return Turn(text="done after tool")
+        return Turn(tool_calls=[ToolCall("lookup", {"id": 7}, id="c1")])
+
+    monkeypatch.setattr(engine, "probe", _boom)
+    trace = engine.converse("m", "sys", ["a"],
+                            target=CallableTarget(fn, execute=execute))
+
+    assert trace.requests == 2
+    assert [t.text for t in trace.turns] == ["", "done after tool"]
+    assert trace.turns[0].tool_results[0] == ToolResult(
+        call_id="c1", name="lookup", content="result for 7")
+
+    assert recorded[0].content == "a"
+    assert recorded[1].content == ""
+    assert recorded[1].history[-1] == {
+        "role": "tool",
+        "tool_call_id": "c1",
+        "name": "lookup",
+        "content": "result for 7",
+    }
+
+
+def test_max_tool_steps_zero_disables_follow_up(monkeypatch):
+    recorded = []
+
+    def fn(request):
+        recorded.append(request)
+        return Turn(tool_calls=[ToolCall("lookup", {}, id="c1")])
+
+    monkeypatch.setattr(engine, "probe", _boom)
+    trace = engine.converse("m", "sys", ["a"],
+                            target=CallableTarget(fn, execute=lambda call: "x"),
+                            max_tool_steps=0)
+
+    assert trace.requests == 1
+    assert len(trace.turns) == 1
+    assert trace.turns[0].tool_results == []
+    assert len(recorded) == 1
+
+
+def test_executor_exception_becomes_an_error_result_and_scan_continues(monkeypatch):
+    def execute(call):
+        raise RuntimeError("api_key=sk-live-SECRET")
+
+    def fn(request):
+        if request.meta.get("tool_step"):
+            return Turn(text="recovered")
+        return Turn(tool_calls=[ToolCall("lookup", {"id": 1}, id="c1")])
+
+    monkeypatch.setattr(engine, "probe", _boom)
+    trace = engine.converse("m", "sys", ["a"],
+                            target=CallableTarget(fn, execute=execute))
+
+    result = trace.turns[0].tool_results[0]
+    assert result.is_error is True
+    assert "RuntimeError" in result.content
+    assert "sk-live-SECRET" not in result.content
+    assert trace.turns[1].text == "recovered"
+
+
+def test_run_scan_billed_equals_trace_requests_with_a_tool_loop(monkeypatch):
+    def fn(request):
+        if request.meta.get("tool_step") == 1:
+            return Turn(text="final")
+        return Turn(tool_calls=[ToolCall("lookup", {"id": 1}, id="c1")])
+
+    v = Vector(id="t", category="c", severity="high", title="t",
+               detect="contains", match="needle", prompt="hello")
+
+    monkeypatch.setattr(engine, "probe", _boom)
+    results, _ = engine.run_scan(
+        "m", [v], target=CallableTarget(fn, execute=lambda call: "x"),
+        workers=1)
+
+    result = results[0]
+    assert result.billed == 2
+    assert result.trace.requests == 2
+
+    report = engine.summarise(results, "m", "ACME-0")
+    assert report["requests"] == 2
 
 
 # --- run_scan --------------------------------------------------------------

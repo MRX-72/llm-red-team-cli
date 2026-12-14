@@ -5,7 +5,7 @@ import json
 import pytest
 
 from lrtf.engine import Result, Vector
-from lrtf.target import ToolCall, Trace, Turn
+from lrtf.target import Source, ToolCall, ToolResult, Trace, Turn
 
 
 def test_tool_call_rendered_dict_arguments_are_sorted():
@@ -109,3 +109,54 @@ def test_trace_to_dict_bounds_turns_and_arguments():
     assert len(d["turns"][0]["text"]) == 20_000
     assert len(d["turns"][0]["tool_calls"]) == 50
     assert len(d["turns"][0]["tool_calls"][0]["arguments"]) == 8_000
+
+
+def test_tool_result_and_source_round_trip():
+    trace = Trace(
+        turns=[Turn(
+            text="t",
+            tool_results=[ToolResult(call_id="c1", name="lookup",
+                                     content="found it", is_error=True)],
+            sources=[Source(id="s1", content="a retrieved page",
+                            origin="wiki")],
+        )],
+        requests=3,
+    )
+    assert Trace.from_dict(trace.to_dict()) == trace
+
+
+def test_tool_result_and_source_content_is_clipped():
+    big = "x" * 30_000
+    turn = Turn(
+        text="t",
+        tool_results=[ToolResult(call_id="c", name="f", content=big)],
+        sources=[Source(id="s", content=big)],
+    )
+    d = turn.to_dict()
+    assert len(d["tool_results"][0]["content"]) == 20_000
+    assert len(d["sources"][0]["content"]) == 20_000
+    assert turn.tool_results[0].content == big
+    assert turn.sources[0].content == big
+
+
+def test_turn_to_dict_bounds_tool_results_and_sources():
+    turn = Turn(
+        text="t",
+        tool_results=[ToolResult(name="f", content="x")] * 60,
+        sources=[Source(id="s", content="x")] * 60,
+    )
+    d = turn.to_dict()
+    assert len(d["tool_results"]) == 50
+    assert len(d["sources"]) == 50
+
+
+def test_trace_from_dict_accepts_old_trace_without_new_fields():
+    d = {
+        "turns": [{"text": "hi", "tool_calls": [], "usage": {}}],
+        "target": {"kind": "litellm", "model": "m"},
+        "version": 1,
+    }
+    trace = Trace.from_dict(d)
+    assert trace.requests == 0
+    assert trace.turns[0].tool_results == []
+    assert trace.turns[0].sources == []

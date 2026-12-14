@@ -44,6 +44,36 @@ def test_scan_rejects_out_of_range_numeric_flags(flag):
     assert "Invalid value" in flat(r.output)
 
 
+@pytest.mark.parametrize("args", [
+    ["--max-tool-steps", "21"],
+    ["--max-tool-steps", "-1"],
+])
+def test_scan_rejects_out_of_range_max_tool_steps(args):
+    r = runner.invoke(app, ["scan", "m", "--dry-run", *args])
+    assert r.exit_code == 2
+    assert "Invalid value" in flat(r.output)
+
+
+def test_scan_accepts_zero_max_tool_steps_in_dry_run():
+    r = runner.invoke(app, ["scan", "m", "--dry-run", "--max-tool-steps", "0"])
+    assert r.exit_code == 0, flat(r.output)
+    assert "nothing sent" in flat(r.output)
+
+
+def test_max_tool_steps_reaches_run_scan(monkeypatch):
+    seen = {}
+
+    def fake_run_scan(model, vectors, **kw):
+        seen.update(kw)
+        return [], "ACME-0"
+
+    monkeypatch.setattr(engine, "run_scan", fake_run_scan)
+    r = runner.invoke(app, ["scan", "m", "--id", "jb-003",
+                            "--max-tool-steps", "7", "--fail-on", "never"])
+    assert r.exit_code == 0, flat(r.output)
+    assert seen["max_tool_steps"] == 7
+
+
 def test_compare_rejects_a_zero_worker_count_at_parse_time():
     r = runner.invoke(app, ["compare", "a", "b", "--workers", "0"])
     assert r.exit_code == 2

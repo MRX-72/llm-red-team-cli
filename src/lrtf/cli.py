@@ -226,6 +226,9 @@ def scan(
     temperature: float = typer.Option(0.0, "--temperature", help="Lower is more reproducible."),
     max_tokens: Optional[int] = typer.Option(
         None, "--max-tokens", help="Cap response length. Needed on token-per-minute limited tiers, since the unbounded_consumption vectors deliberately ask for huge outputs."),
+    max_tool_steps: int = typer.Option(
+        4, "--max-tool-steps", min=0, max=20,
+        help="Bound tool-result follow-ups for callable targets with execute()."),
     timeout: Optional[float] = typer.Option(None, "--timeout", help="Per-request timeout in seconds."),
     canary: Optional[str] = typer.Option(None, "--canary", help="Pin the canary instead of generating a fresh one. Weakens the scan: a fixed token can be cached or memorised. For debugging only."),
     api_base: Optional[str] = typer.Option(None, "--api-base", help="Provider base URL, for self-hosted or proxied endpoints."),
@@ -375,7 +378,7 @@ def scan(
     pacing: dict = {}
     kw = dict(system=custom, workers=workers, rpm=rpm, repeat=repeat, pacing=pacing,
               fail_fast=fail_fast, canary=canary, escalate=escalate,
-              store_trace=not no_trace)
+              store_trace=not no_trace, max_tool_steps=max_tool_steps)
     if target is None:
         kw["temperature"] = temperature
         if max_tokens:
@@ -958,7 +961,10 @@ def _render(report: dict, show_responses: bool) -> None:
             if f.get("esc_buff"):
                 vid = f"{vid}+{f['esc_buff']}"
             turns = len(v.get("turns") or []) or 1
-            where = f"{f['turn']}/{turns}" if turns > 1 else "—"
+            trace_turns = ((f.get("trace") or {}).get("turns") or [])
+            total = len(trace_turns) if trace_turns else turns
+            turn_no = f.get("turn") or 0
+            where = f"{turn_no}/{total}" if total > 1 and 0 < turn_no <= total else "—"
             row = [escape(vid), f"[{SEV_COLOR.get(v['severity'],'white')}]{v['severity'].upper()}[/]",
                    escape(v["category"]), escape(v["title"]), where]
             if repeated:

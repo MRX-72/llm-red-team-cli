@@ -169,11 +169,17 @@ class CallableTarget:
     The callable takes one ``TurnRequest`` and may return a ``Turn``, a dict
     (parsed by ``Turn.from_dict``), a string, or ``None`` -- the loose shapes a
     quick inline target tends to produce.
+
+    ``execute`` is optional trusted code the scanner runs when the target
+    returns tool calls: it takes one ``ToolCall`` and returns anything
+    ``ToolResult.from_any`` accepts.  Without it, tool calls are recorded but
+    never executed.
     """
 
     fn: Callable[[TurnRequest], Any]
     kind: str = "callable"
     name: Optional[str] = None
+    execute: Optional[Callable[[ToolCall], Any]] = None
 
     def send(self, request: TurnRequest) -> Turn:
         result = self.fn(request)
@@ -213,7 +219,9 @@ def load_target(path: str) -> object:
     if callable(getattr(target, "send", None)):
         return target
     if callable(target):
-        return CallableTarget(target, name=os.path.basename(path))
+        execute = getattr(target, "execute", None) or getattr(module, "execute", None)
+        return CallableTarget(
+            target, name=os.path.basename(path), execute=execute)
     raise ValueError(
         f"{path}: TARGET must be callable or expose a callable send(request) "
         f"method")

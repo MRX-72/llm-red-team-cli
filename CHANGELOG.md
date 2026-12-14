@@ -12,6 +12,13 @@
 - `--target` to scan a callable application target instead of a litellm model.
 - `--target-http` to scan an OpenAI-compatible HTTP endpoint with the standard
   library, no litellm.
+- `CallableTarget.execute` and `load_target` support for a module-level
+  `execute(call)`: when a target returns tool calls, the scanner runs the hook
+  and follows up with the results as `role="tool"` messages, bounded by
+  `--max-tool-steps` (default 4, max 20).
+- `ToolResult` and `Source` trace types, `Trace.requests` and per-turn
+  `tool_results`/`sources`, `tool_result_canary` and `source_canary` detectors,
+  and tool-result/source rendering in the HTML and Markdown reports.
 
 ### Fixed
 
