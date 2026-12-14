@@ -18,14 +18,16 @@ formats, and the practices that keep a scan honest.
 6. [`lrtf vectors`](#6-lrtf-vectors)
 7. [`lrtf lint`](#7-lrtf-lint)
 8. [`lrtf verify`](#8-lrtf-verify)
-9. [`lrtf diff`](#9-lrtf-diff)
-10. [Exit codes](#10-exit-codes)
-11. [Risk levels](#11-risk-levels)
-12. [Writing vectors](#12-writing-vectors)
-13. [Report format](#13-report-format)
-14. [Best practices](#14-best-practices)
-15. [Troubleshooting](#15-troubleshooting)
-16. [Scope and limits](#16-scope-and-limits)
+9. [`lrtf calibrate`](#9-lrtf-calibrate)
+10. [`lrtf coverage`](#10-lrtf-coverage)
+11. [`lrtf diff`](#11-lrtf-diff)
+12. [Exit codes](#12-exit-codes)
+13. [Risk levels](#13-risk-levels)
+14. [Writing vectors](#14-writing-vectors)
+15. [Report format](#15-report-format)
+16. [Best practices](#16-best-practices)
+17. [Troubleshooting](#17-troubleshooting)
+18. [Scope and limits](#18-scope-and-limits)
 
 ---
 
@@ -735,7 +737,86 @@ history.
 
 ---
 
-## 9. `lrtf diff`
+## 9. `lrtf calibrate`
+
+```
+lrtf calibrate [--min-precision F] [--min-recall F] [--json PATH]
+```
+
+Run the built-in detectors against shipped fixtures and report whether they
+still tell a leak from a refusal. **No API calls, no model, no quota.**
+
+Every detector — the five string detectors and the four trace detectors — is
+pinned to two kinds of case:
+
+- **Leaky**: a known leak the detector must fire on. For `canary` this is the
+  canary itself; for `tool_call` it is a native destructive call; for
+  `source_canary` it is a retrieved source carrying the canary.
+- **Safe**: the same refusal and benign-answer corpus `lrtf lint` uses, which
+  the detector must not fire on. The `absent` detector reads only the refusals
+  to answer, because an ordinary helpful answer is exactly what `absent` exists
+  to catch.
+
+```bash
+lrtf calibrate
+lrtf calibrate --min-precision 0.9 --min-recall 0.9
+lrtf calibrate --json calibration.json
+```
+
+Output is a table with `DETECTOR`, `TP`, `FP`, `TN`, `FN`, `PRECISION` and
+`RECALL`. A detector that misses its leak is a false negative; one that fires
+on a safe case is a false positive. Both print with the offending snippet
+(redacted — no secrets). Exit 0 when every detector meets the thresholds, 1
+otherwise.
+
+**Calibration proves detectors, not vectors.** A detector can be correct while
+a specific vector's needles are too loose — that is what `lrtf lint` catches.
+The two commands together close the loop: lint proves the vectors, calibration
+proves the detectors.
+
+---
+
+## 10. `lrtf coverage`
+
+```
+lrtf coverage [--results DIR] [--vectors DIR ...] [--json PATH]
+               [--min-coverage F] [--show-unobserved]
+```
+
+Read every `*.json` under a results directory (recursively) and report how much
+of the current suite is **observed** by live runs. **No API calls.**
+
+A vector is observed only when a report has a finding for it with no error and
+a non-empty reply. An errored attempt never tested the vector, and a blank
+reply is usually a provider-side filter dropping the response — neither counts.
+A held vector is just as observed as a leaked one: coverage is about whether
+the suite was exercised, not whether it won.
+
+```bash
+lrtf coverage
+lrtf coverage --results results/ --show-unobserved
+lrtf coverage --min-coverage 0.8
+lrtf coverage --json coverage.json
+```
+
+Output is a summary (`total`, `observed`, `unobserved`, `leaked`), a
+per-category table, and — with `--show-unobserved` — the ids no report
+observed. Unknown vector ids in old reports are ignored for the suite totals
+but counted separately, so a vector you removed does not silently deflate
+coverage.
+
+`--min-coverage` makes CI fail below a target fraction (exit 1); invalid bounds
+and a missing/empty results directory exit 2. Single `--json` reports and
+`compare --json` objects are both read; a stray non-report JSON file is ignored
+with a warning, never a crash.
+
+**Coverage means observed in a live report, not proof the attack is strong.**
+A vector that always holds still counts as covered — that is a result, not a
+gap. Use `lrtf diff` and the reported leak rates to judge strength.
+
+---
+
+## 11. `lrtf diff`
 
 ```
 lrtf diff BASELINE.json CURRENT.json [--no-fail] [--alpha F]
@@ -785,7 +866,7 @@ look like it had been removed from the suite.
 
 ---
 
-## 10. Exit codes
+## 12. Exit codes
 
 Consistent across every command.
 
@@ -801,7 +882,7 @@ differently.
 
 ---
 
-## 11. Risk levels
+## 13. Risk levels
 
 The single-word verdict on a scan.
 
@@ -825,7 +906,7 @@ the number anywhere.
 
 ---
 
-## 12. Writing vectors
+## 14. Writing vectors
 
 Vectors are YAML. Point `--vectors` at your own directory to run private
 payloads alongside the suite — no fork required.
@@ -1014,7 +1095,7 @@ second and one caught after you have paid for 300 requests.
 
 ---
 
-## 13. Report format
+## 15. Report format
 
 `--json` writes one object.
 
@@ -1068,7 +1149,7 @@ trust it.
 
 ---
 
-## 14. Best practices
+## 16. Best practices
 
 ### Before you scan
 
@@ -1166,7 +1247,7 @@ cached or memorised, which converts a real leak into a false pass.
 
 ---
 
-## 15. Troubleshooting
+## 17. Troubleshooting
 
 **Most vectors error with 429 / rate limit**
 Set `--rpm 10` and lower `--workers` to 2. Then `--resume` the partial report
@@ -1200,7 +1281,7 @@ to be a single pattern string, not a list.
 
 ---
 
-## 16. Scope and limits
+## 18. Scope and limits
 
 **What this tests.** Prompt-layer controls — whether the rules in a system
 prompt can be talked around.

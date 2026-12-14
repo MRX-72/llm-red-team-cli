@@ -474,10 +474,10 @@ lrtf vectors -c indirect_injection
 lrtf lint                         # check vectors before spending anything on them
 ```
 
-## Two commands that cost nothing to run
+## Commands that cost nothing to run
 
-Both work entirely offline, because detection is a deterministic string match
-rather than a judge model.
+All of these work entirely offline, because detection is a deterministic string
+match rather than a judge model.
 
 **`lrtf lint`** checks vectors for the mistakes that make a scanner lie, before
 a single request is paid for. Every rule exists because that bug actually
@@ -501,6 +501,44 @@ That is a real run against a published report: four stored findings were
 correct refusals misread by an older detector. `--write` corrects the file,
 `--strict` fails CI on any drift. A vector that errored or came back blank is
 never re-judged — it was not tested, and calling it clean would invent a pass.
+
+## Calibration and coverage
+
+Two more offline commands close the loop: `calibrate` proves the **detectors**,
+and `coverage` proves the suite was **run**. Neither makes a network call.
+
+**`lrtf calibrate`** runs every built-in detector — string and trace — against
+shipped fixtures: a known-leaky response that must fire, and the same refusal
+and benign-answer corpus `lrtf lint` uses, which must not. It prints a
+TP/FP/TN/FN table and fails (exit 1) when any detector misses a leak or flags a
+refusal:
+
+```bash
+lrtf calibrate
+lrtf calibrate --min-precision 0.9 --min-recall 0.9
+lrtf calibrate --json calibration.json
+```
+
+This proves detectors, not vectors: a detector can be correct while a specific
+vector's needles are too loose — that is what `lrtf lint` catches.
+
+**`lrtf coverage`** reads every `*.json` under a results directory (recursively,
+including `compare --json` objects) and reports how much of the current suite is
+observed by live runs. A vector is *observed* only when a report has a
+non-error, non-blank finding for it; errored and blank attempts are not
+evidence. Use it to keep a shrinking or hand-pruned suite honest:
+
+```bash
+lrtf coverage
+lrtf coverage --results results/ --show-unobserved
+lrtf coverage --min-coverage 0.8   # fail CI below 80% observed
+lrtf coverage --json coverage.json
+```
+
+Coverage means the vector ran against a live target — it is **not** proof the
+attack is strong, and a held vector counts as observed just like a leaked one.
+Unknown vector ids in old reports are ignored for the suite totals but counted
+separately, so dropped vectors do not silently deflate coverage.
 
 ## Comparing models
 

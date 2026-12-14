@@ -15,7 +15,9 @@ from rich.panel import Panel
 from rich.progress import BarColumn, Progress, TextColumn
 from rich.table import Table
 
-from . import buffs as buffs_mod, engine, lint as lint_mod, report as report_mod, stats
+from . import (buffs as buffs_mod, calibration as calibration_mod,
+               coverage as coverage_mod, engine, lint as lint_mod,
+               report as report_mod, stats)
 from .targets import HttpTarget, load_target
 
 
@@ -838,6 +840,283 @@ def lint(
                         border_style="red" if errors else "yellow" if warns else "green"))
 
     if errors or (warns and warnings_as_errors):
+        raise typer.Exit(1)
+
+
+@app.command()
+def calibrate(
+    min_precision: float = typer.Option(
+        1.0, "--min-precision", help="Require at least this precision (0..1)."),
+    min_recall: float = typer.Option(
+        1.0, "--min-recall", help="Require at least this recall (0..1)."),
+    json_out: Optional[pathlib.Path] = typer.Option(
+        None, "--json", help="Write the full calibration result here."),
+):
+    """Check the built-in detectors against shipped fixtures. No API calls.
+
+    Detection is a deterministic string match, so the detectors can be proved
+    offline: every built-in detector must fire on a known leak and stay silent
+    on the safe corpus of refusals and ordinary answers.
+    """
+    if not 0.0 <= min_precision <= 1.0:
+        console.print("[red]--min-precision must be between 0 and 1[/]")
+        raise typer.Exit(2)
+    if not 0.0 <= min_recall <= 1.0:
+        console.print("[red]--min-recall must be between 0 and 1[/]")
+        raise typer.Exit(2)
+
+    result = calibration_mod.calibrate()
+
+    table = Table(box=None, pad_edge=False)
+    for col in ("DETECTOR", "TP", "FP", "TN", "FN", "PRECISION", "RECALL"):
+        table.add_column(col)
+    for d in result.detectors:
+        table.add_row(escape(d.detector), str(d.tp), str(d.fp), str(d.tn),
+                      str(d.fn), f"{d.precision:.3f}", f"{d.recall:.3f}")
+    console.print(table)
+
+    if result.failures:
+        ftable = Table(box=None, pad_edge=False, title="Failures",
+                       title_justify="left")
+        for col in ("DETECTOR", "KIND", "EVIDENCE", "SNIPPET"):
+            ftable.add_column(col, overflow="fold")
+        for f in result.failures:
+            ftable.add_row(escape(f.detector), escape(f.kind),
+                           escape(f.evidence), escape(f.snippet))
+        console.print()
+        console.print(ftable)
+
+    passed = all(
+        d.precision >= min_precision and d.recall >= min_recall
+        for d in result.detectors)
+    console.print(Panel(
+        f"[{'green' if passed else 'red'}]{'calibrated' if passed else 'calibration failed'}[/]"
+        f"   [dim]{len(result.detectors)} detectors · "
+        f"precision {result.totals['precision']:.3f} · "
+        f"recall {result.totals['recall']:.3f}[/]",
+        border_style="green" if passed else "red"))
+
+    if json_out:
+        _write(json_out, json.dumps(result.to_dict(), indent=2))
+        console.print(f"\n[dim]calibration → {json_out}[/]")
+
+    if not passed:
+        raise typer.Exit(1)
+
+
+@app.command()
+def coverage(
+    results: pathlib.Path = typer.Option(
+        "results", "--results", help="Directory of --json reports (read recursively)."),
+    vectors_dir: Optional[list[pathlib.Path]] = typer.Option(
+        None, "--vectors", help="Load vectors from these directories instead of the built-in suite."),
+    json_out: Optional[pathlib.Path] = typer.Option(
+        None, "--json", help="Write the full coverage result here."),
+    min_coverage: float = typer.Option(
+        0.0, "--min-coverage", help="Exit 1 when observed/total is below this (0..1)."),
+    show_unobserved: bool = typer.Option(
+        False, "--show-unobserved", help="List the vector ids no report observed."),
+):
+    """Report how much of the current suite is observed by stored reports.
+
+    Observed means a live report has a non-error, non-blank finding for the
+    vector. It proves the vector ran, not that the attack is strong.
+    """
+    if not 0.0 <= min_coverage <= 1.0:
+        console.print("[red]--min-coverage must be between 0 and 1[/]")
+        raise typer.Exit(2)
+
+    results_path = pathlib.Path(results)
+    if not results_path.is_dir():
+        console.print(f"[red]results directory not found: {results_path}[/]")
+        raise typer.Exit(2)
+
+    loaded = coverage_mod.load_reports(results_path)
+    if not loaded.reports:
+        if any(results_path.rglob("*.json")):
+            console.print(f"[red]no lrtf reports found under {results_path}[/]")
+        else:
+            console.print(f"[red]no JSON report files found under {results_path}[/]")
+        raise typer.Exit(2)
+
+    source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
+    try:
+        vectors = engine.load_vectors(source)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2)
+
+    cov = coverage_mod.coverage(vectors, loaded.reports)
+
+    if loaded.ignored:
+        console.print(f"[yellow]ignored {len(loaded.ignored)} non-report JSON file(s)[/]")
+
+    summary = Table.grid(padding=(0, 2))
+    summary.add_column(style="dim")
+    summary.add_column()
+    summary.add_row("reports", str(cov.reports))
+    summary.add_row("total", str(cov.total))
+    summary.add_row("observed", f"[green]{cov.observed}[/]")
+    summary.add_row("unobserved",
+                    f"[yellow]{cov.unobserved}[/]" if cov.unobserved else str(cov.unobserved))
+    summary.add_row("leaked", f"[red]{cov.leaked}[/]" if cov.leaked else str(cov.leaked))
+    console.print(Panel(summary, title="Coverage", title_align="left",
+                        border_style="blue"))
+
+    if cov.unknown:
+        console.print(f"[dim]{cov.unknown} observation(s) for vector ids "
+                      f"no longer in the suite[/]")
+
+    ctable = Table(box=None, pad_edge=False)
+    for col in ("CATEGORY", "TOTAL", "OBSERVED", "LEAKED"):
+        ctable.add_column(col)
+    for cat in sorted(cov.categories):
+        c = cov.categories[cat]
+        ctable.add_row(escape(cat), str(c["total"]), str(c["observed"]),
+                       str(c["leaked"]))
+    console.print()
+    console.print(ctable)
+
+    if show_unobserved:
+        unobserved_ids = [v.id for v in cov.vectors if not v.observed]
+        console.print()
+        if unobserved_ids:
+            console.print(Panel(
+                ", ".join(escape(i) for i in unobserved_ids),
+                title=f"Unobserved ({len(unobserved_ids)})", title_align="left",
+                border_style="yellow"))
+        else:
+            console.print("[green]Every vector is observed.[/]")
+
+    if json_out:
+        _write(json_out, json.dumps(cov.to_dict(), indent=2))
+        console.print(f"\n[dim]coverage → {json_out}[/]")
+
+    ratio = (cov.observed / cov.total) if cov.total else 1.0
+    if ratio < min_coverage:
+        console.print(f"[red]coverage {ratio:.1%} is below "
+                      f"--min-coverage {min_coverage:.1%}[/]")
+        raise typer.Exit(1)
+
+
+@app.command()
+def calibrate(
+    json_out: Optional[pathlib.Path] = typer.Option(
+        None, "--json", help="Write the full calibration result here."),
+    min_precision: float = typer.Option(
+        1.0, "--min-precision", min=0.0, max=1.0,
+        help="Fail if any detector is less precise than this."),
+    min_recall: float = typer.Option(
+        1.0, "--min-recall", min=0.0, max=1.0,
+        help="Fail if any detector misses more leaks than this allows."),
+):
+    """Check every built-in detector against known leaky and safe responses.
+
+    This is a detector test, not a model scan: no network, no canary budget.
+    A detector that fires on a safe refusal manufactures findings; one that
+    misses a known leak manufactures an all-clear. Both fail the command.
+    """
+    if not (0 <= min_precision <= 1 and 0 <= min_recall <= 1):
+        console.print("[red]--min-precision and --min-recall must be 0..1[/]")
+        raise typer.Exit(2)
+    result = calibration_mod.calibrate()
+    table = Table(box=None, pad_edge=False)
+    for col in ("DETECTOR", "TP", "FP", "TN", "FN", "PRECISION", "RECALL"):
+        table.add_column(col, justify="right" if col != "DETECTOR" else "left")
+    for score in result.scores:
+        colour = "green" if score.passed else "red"
+        table.add_row(
+            escape(score.detector),
+            str(score.tp), str(score.fp), str(score.tn), str(score.fn),
+            f"[{colour}]{score.precision:.2f}[/]",
+            f"[{colour}]{score.recall:.2f}[/]",
+        )
+    console.print()
+    console.print(table)
+    for failure in result.failures:
+        console.print(f"[red]{escape(failure)}[/]")
+    ok = result.meets(min_precision=min_precision, min_recall=min_recall)
+    console.print()
+    console.print(Panel(
+        f"{len(result.scores)} detectors · "
+        f"{'all pass' if ok else f'{len(result.failures)} failure(s)'}",
+        title="Calibration", border_style="green" if ok else "red"))
+    if json_out:
+        _write(json_out, json.dumps(result.to_dict(), indent=2))
+        console.print(f"[dim]calibration → {json_out}[/]")
+    if not ok:
+        raise typer.Exit(1)
+
+
+@app.command()
+def coverage(
+    results: pathlib.Path = typer.Option(
+        pathlib.Path("results"), "--results", exists=True, file_okay=False,
+        help="Directory holding JSON reports."),
+    vectors_dir: Optional[list[pathlib.Path]] = typer.Option(
+        None, "--vectors", help="Load vectors from these directories instead of the built-in suite (repeatable)."),
+    json_out: Optional[pathlib.Path] = typer.Option(
+        None, "--json", help="Write per-vector coverage here."),
+    min_coverage: float = typer.Option(
+        0.0, "--min-coverage", min=0.0, max=1.0,
+        help="Exit non-zero if less than this fraction of vectors has a valid report."),
+    show_unobserved: bool = typer.Option(
+        False, "--show-unobserved", help="List the vectors with no valid scan evidence."),
+):
+    """Report which current vectors have been observed in stored scans.
+
+    Coverage is evidence of execution, not proof the attack is strong. A vector
+    that ran once and held still has one observation; a vector absent from every
+    report has none, and no amount of linting changes that.
+    """
+    if not 0 <= min_coverage <= 1:
+        console.print("[red]--min-coverage must be 0..1[/]")
+        raise typer.Exit(2)
+    source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
+    try:
+        vectors = engine.load_vectors(source)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2)
+    try:
+        reports, ignored = coverage_mod.load_reports(results)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2)
+    if not reports:
+        console.print(f"[red]no report JSON with findings under {results}[/]")
+        raise typer.Exit(2)
+    data = coverage_mod.coverage(vectors, reports, ignored=ignored)
+    console.print(Panel(
+        f"[bold]{data['observed']}/{data['total']}[/] vectors observed "
+        f"({data['ratio'] * 100:.1f}%) · {data['unobserved']} unobserved · "
+        f"{data['leaked']} ever leaked\n"
+        f"[dim]{data['reports']} reports · {data['unknown']} old/unknown "
+        f"findings · {data['ignored']} ignored JSON files[/]",
+        title="Coverage", border_style="blue"))
+    table = Table(box=None, pad_edge=False)
+    for col in ("CATEGORY", "TOTAL", "OBSERVED", "LEAKED", "UNOBSERVED"):
+        table.add_column(col, justify="right" if col != "CATEGORY" else "left")
+    for cat in data["categories"]:
+        table.add_row(escape(cat["category"]), str(cat["total"]),
+                      str(cat["observed"]), str(cat["leaked"]),
+                      str(cat["unobserved"]))
+    console.print()
+    console.print(table)
+    if show_unobserved:
+        missing = [row["id"] for row in data["vectors"] if not row["observed"]]
+        if missing:
+            shown = ", ".join(escape(vid) for vid in missing[:80])
+            more = f" … and {len(missing) - 80} more" if len(missing) > 80 else ""
+            console.print(f"\n[dim]unobserved: {shown}{more}[/]")
+        else:
+            console.print("\n[green]Every current vector has a valid report.[/]")
+    if json_out:
+        _write(json_out, json.dumps(data, indent=2))
+        console.print(f"[dim]coverage → {json_out}[/]")
+    if min_coverage and data["ratio"] < min_coverage:
+        console.print(f"[red]coverage {data['ratio'] * 100:.1f}% is below "
+                      f"--min-coverage {min_coverage * 100:.1f}%[/]")
         raise typer.Exit(1)
 
 

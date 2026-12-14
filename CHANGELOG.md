@@ -30,6 +30,12 @@
 - `ToolResult` and `Source` trace types, `Trace.requests` and per-turn
   `tool_results`/`sources`, `tool_result_canary` and `source_canary` detectors,
   and tool-result/source rendering in the HTML and Markdown reports.
+- `lrtf calibrate`: runs the built-in detectors against shipped leaky and safe
+  fixtures offline, printing a TP/FP/TN/FN table and failing CI when a detector
+  misses a leak or flags a refusal.
+- `lrtf coverage`: reads every report under a results directory and reports how
+  much of the current suite is observed by live runs, with per-category and
+  per-vector detail and a `--min-coverage` gate.
 
 ### Fixed
 
