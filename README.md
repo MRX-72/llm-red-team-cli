@@ -555,12 +555,22 @@ lrtf coverage --ledger .lrtf-ledger.json --max-age-days 30
 
 The ledger records model, target, timestamp, vulnerable/hits/runs, mutation
 lineage and a suite fingerprint. A vector whose payload changes is stale by
-construction, not silently still "covered". `validate` selects gaps in the
-suite's severity order, runs at most `--budget` vectors, and records the result.
+construction, not silently still "covered". `validate` accepts one or more
+models: the same selected gaps are run against every model, so the ledger
+becomes a model × vector matrix rather than "some model once saw this vector".
+A nightly example is in `examples/github-actions/validate.yml`.
 
-**Multiple comparisons.** `lrtf diff --fdr 0.05` applies Benjamini-Hochberg
-across all rate changes, so hundreds of per-vector 95% labels do not produce a
-handful of false "significant" results by construction.
+**Multiple comparisons.** `lrtf diff` now applies Benjamini-Hochberg correction
+by default (`--fdr 0.05`); `--no-fdr` opts back into per-vector `--alpha`.
+Hundreds of per-vector 95% labels no longer produce a handful of false
+"significant" results by construction.
+
+**Hierarchical shrinkage.** Repeated vectors get a Beta-Binomial posterior
+interval in addition to the Wilson interval. The Beta prior is estimated from
+the suite's own repeated rows (method of moments, capped strength) and stored as
+`posterior_low`/`posterior_high` with the prior in `empirical_bayes`; the HTML,
+Markdown and terminal reports show it. This keeps one extreme vector from
+looking as certain as a suite-wide pattern.
 
 ## Comparing models
 

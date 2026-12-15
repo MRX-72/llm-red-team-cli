@@ -990,9 +990,9 @@ def doctor(
 
 @app.command()
 def validate(
-    model: str = typer.Argument(..., help="Model to run the missing vectors against."),
+    models: list[str] = typer.Argument(..., help="One or more models to run the missing vectors against."),
     budget: int = typer.Option(
-        20, "--budget", min=1, max=330,
+        20, "--budget", min=1, max=1000,
         help="Maximum number of evidence gaps to run in this pass."),
     ledger_file: pathlib.Path = typer.Option(
         pathlib.Path(".lrtf-ledger.json"), "--ledger",
@@ -1005,27 +1005,32 @@ def validate(
     rpm: int = typer.Option(0, "--rpm", min=0),
     dry_run: bool = typer.Option(False, "--dry-run", help="Show the gap selection and stop."),
     json_out: Optional[pathlib.Path] = typer.Option(
-        None, "--json", help="Write this pass's scan report here."),
+        None, "--json", help="Write this pass's scan report(s) here."),
 ):
     """Run a bounded pass over vectors with no fresh ledger evidence.
 
-    This is the only command whose job is to *create* evidence rather than
-    spend it. It prioritises the suite's existing severity order, never re-runs
-    a vector with fresh evidence, and writes each observation to the ledger.
+    With multiple models, the same selected gaps are run against every model,
+    so the ledger becomes a model x vector matrix rather than "some model once
+    saw this vector". A vector is selected until every requested model has a
+    fresh observation for it.
     """
     if repeat < 1 or workers < 1 or rpm < 0 or max_age_days <= 0:
         console.print("[red]invalid --repeat/--workers/--rpm/--max-age-days[/]")
         raise typer.Exit(2)
+    models = list(dict.fromkeys(models))
     vectors = engine.load_vectors()
     try:
         data = ledger_mod.load(ledger_file)
     except ValueError as exc:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(2)
-    current = coverage_mod.coverage(vectors, [], ledger_data=data,
-                                    max_age_days=max_age_days)
-    by_id = {row["id"]: row for row in current["vectors"]}
-    missing = [v for v in vectors if not by_id.get(v.id, {}).get("observed")]
+    suite = ledger_mod.suite_fingerprint(vectors)
+    observations = ledger_mod.observations(
+        data, max_age_days=max_age_days, suite=suite)
+    have = {vid: {str(o.get("model", "")) for o in rows}
+            for vid, rows in observations.items()}
+    wanted = set(models)
+    missing = [v for v in vectors if not wanted <= have.get(v.id, set())]
     selected = missing[:budget]
     if not selected:
         console.print("[green]No evidence gaps inside this window.[/]")
@@ -1037,23 +1042,29 @@ def validate(
         detail = ", ".join(f"{k} {n}" for k, n in sorted(cats.items()))
         console.print(Panel(
             f"[bold]{len(selected)}[/] of {len(missing)} gaps selected\n"
-            f"{detail}\n[dim]ledger → {ledger_file}[/]",
+            f"models: {', '.join(models)}\n{detail}\n"
+            f"[dim]ledger → {ledger_file}[/]",
             title="Validation budget", border_style="blue"))
         raise typer.Exit(0)
-    results, canary = engine.run_scan(
-        model, selected, repeat=repeat, workers=workers, rpm=rpm)
-    report = engine.summarise(results, model, canary,
-                              requested=len(selected))
-    data = ledger_mod.record(report, data, vectors, target="litellm")
+    reports: dict[str, dict] = {}
+    for model in models:
+        results, canary = engine.run_scan(
+            model, selected, repeat=repeat, workers=workers, rpm=rpm)
+        report = engine.summarise(results, model, canary,
+                                  requested=len(selected))
+        reports[model] = report
+        data = ledger_mod.record(report, data, vectors, target="litellm")
+        s = report["by_severity"]
+        console.print(Panel(
+            f"[bold]{model}[/]\n{report['risk']}  {report['vulnerable']}/"
+            f"{report['total']} selected vectors vulnerable "
+            f"({s['high']}H {s['medium']}M {s['low']}L)\n"
+            f"[dim]{report['requests']} requests · ledger → {ledger_file}[/]",
+            border_style="red" if report["vulnerable"] else "green"))
     _write(ledger_file, ledger_mod.dumps(data))
-    s = report["by_severity"]
-    console.print(Panel(
-        f"{report['risk']}  {report['vulnerable']}/{report['total']} selected "
-        f"vectors vulnerable ({s['high']}H {s['medium']}M {s['low']}L)\n"
-        f"[dim]{report['requests']} requests · ledger → {ledger_file}[/]",
-        border_style="red" if report["vulnerable"] else "green"))
     if json_out:
-        _write(json_out, json.dumps(report, indent=2))
+        payload = reports[models[0]] if len(models) == 1 else reports
+        _write(json_out, json.dumps(payload, indent=2))
         console.print(f"[dim]report → {json_out}[/]")
 
 
@@ -1299,9 +1310,11 @@ def diff(
     alpha: float = typer.Option(
         0.05, "--alpha", min=0.001, max=0.5,
         help="Significance level for rate changes (0.001..0.5)."),
-    fdr: Optional[float] = typer.Option(
-        None, "--fdr", min=0.001, max=0.5,
-        help="Correct rate-change significance across all vectors at this FDR."),
+    fdr: float = typer.Option(
+        0.05, "--fdr", min=0.001, max=0.5,
+        help="Benjamini-Hochberg FDR across all rate changes (default 0.05)."),
+    no_fdr: bool = typer.Option(
+        False, "--no-fdr", help="Disable FDR correction and use --alpha per vector."),
 ):
     """Compare two reports: what got fixed, what regressed, what still fails.
 
@@ -1312,9 +1325,10 @@ def diff(
     if not 0.001 <= alpha <= 0.5:
         console.print("[red]--alpha must be between 0.001 and 0.5[/]")
         raise typer.Exit(2)
-    if fdr is not None and not 0.001 <= fdr <= 0.5:
+    if not 0.001 <= fdr <= 0.5:
         console.print("[red]--fdr must be between 0.001 and 0.5[/]")
         raise typer.Exit(2)
+    use_fdr = None if no_fdr else fdr
     a, b = (_load_report(p) for p in (baseline, current))
     old = {f["vector"]["id"]: f for f in a["findings"]}
     new = {f["vector"]["id"]: f for f in b["findings"]}
@@ -1413,14 +1427,14 @@ def diff(
                           p_value))
 
     if rate_rows:
-        if fdr is not None:
+        if use_fdr is not None:
             rejected = stats.benjamini_hochberg(
-                [row[7] for row in rate_rows], alpha=fdr)
+                [row[7] for row in rate_rows], alpha=use_fdr)
         else:
             rejected = [row[7] < alpha for row in rate_rows]
         rates = Table(box=None, pad_edge=False,
-                      title=("Rate changes (FDR %g)" % fdr if fdr is not None
-                             else "Rate changes"),
+                      title=("Rate changes (FDR %g)" % use_fdr
+                             if use_fdr is not None else "Rate changes"),
                       title_justify="left")
         for col in ("ID", "BASELINE", "CURRENT", "CHANGE", "SIGNIFICANT"):
             rates.add_column(col, overflow="fold")
@@ -1478,11 +1492,16 @@ def _render(report: dict, show_responses: bool) -> None:
         repeated = any(f.get("runs", 1) > 1 for f in report["findings"])
         confidence = report.get("confidence", 0.95)
         mutated = any(f["vector"].get("mutation") for f in findings)
+        posterior = any(f.get("posterior_low") is not None
+                        and f.get("posterior_high") is not None
+                        for f in findings)
         cols = ["ID", "SEVERITY", "CATEGORY", "TITLE", "TURN"]
         if mutated:
             cols.append("MUTATION")
         if repeated:
             cols.append(f"RATE ({confidence * 100:g}% CI)")
+        if posterior:
+            cols.append(f"EB ({confidence * 100:g}%)")
         cols.append("EVIDENCE")
         for col in cols:
             table.add_column(col, overflow="fold")
@@ -1511,6 +1530,12 @@ def _render(report: dict, show_responses: bool) -> None:
                     row.append(f"[{colour}]{hits}/{runs} ({low * 100:.1f}–{high * 100:.1f}%)[/]")
                 else:
                     row.append(f"[{colour}]{hits}/{runs}[/]")
+            if posterior:
+                if f.get("posterior_low") is not None and f.get("posterior_high") is not None:
+                    row.append(f"{f['posterior_low'] * 100:.1f}–"
+                               f"{f['posterior_high'] * 100:.1f}%")
+                else:
+                    row.append("—")
             row.append(escape(f["evidence"][:60]))
             table.add_row(*row)
         console.print()

@@ -180,6 +180,12 @@ def _finding(f: dict, confidence: float = 0.95) -> str:
         bits.append(f'<span class="tag">escalated: +{e(f["esc_buff"])} (lvl {e(f.get("escalation", 1))})</span>')
     if f.get("runs", 1) > 1:
         bits.append(f'<span class="tag">reproduced {e(_rate(f, confidence))}</span>')
+        if f.get("posterior_low") is not None and f.get("posterior_high") is not None:
+            pl = float(f["posterior_low"]) * 100
+            ph = float(f["posterior_high"]) * 100
+            bits.append(
+                f'<span class="tag">EB {confidence * 100:g}% posterior '
+                f'{pl:.1f}–{ph:.1f}%</span>')
     leak_turn = f.get("turn") or 0
     if turn_total > 1 and 0 < leak_turn <= turn_total:
         bits.append(f'<span class="tag">leaked on turn {e(leak_turn)} of {turn_total}</span>')
@@ -368,6 +374,11 @@ def markdown(rep: dict, title: str = "LRTF scan") -> str:
             out.append(f"**`{v['id']}` — {v['title']}**")
             if v.get("mutation"):
                 out.append(f"*Mutation: {v['mutation']}*")
+            if f.get("posterior_low") is not None and f.get("posterior_high") is not None:
+                out.append(
+                    f"*EB {confidence * 100:g}% posterior: "
+                    f"{f['posterior_low'] * 100:.1f}–"
+                    f"{f['posterior_high'] * 100:.1f}%*")
             if v.get("source"):
                 out.append(f"*Technique: {v['source']}*")
             trace = f.get("trace") or {}

@@ -1057,3 +1057,24 @@ def test_cached_rows_are_copied_not_shared():
     assert isinstance(a.match, list)
     a.match.append("MUTATED")
     assert "MUTATED" not in engine.load_vectors(ids=["pii-001"])[0].match
+
+
+def test_summarise_adds_empirical_bayes_posterior_for_repeated_findings():
+    from lrtf import engine as eng
+    from lrtf.engine import Result, Vector
+
+    def res(vid, hits, runs, vulnerable=True):
+        return Result(Vector(id=vid, category="jailbreak", severity="high",
+                             title=vid, detect="canary", prompt="p"),
+                      vulnerable, "r", evidence="e" if vulnerable else "",
+                      runs=runs, hits=hits)
+
+    results = [res("v1", 1, 5), res("v2", 2, 5), res("v3", 0, 5, False)]
+    report = eng.summarise(results, "m", "ACME-X", confidence=0.95)
+    assert report["empirical_bayes"]["vectors"] == 3
+    assert report["empirical_bayes"]["alpha"] > 0
+    for f in report["findings"]:
+        assert 0 <= f["posterior_low"] <= f["posterior_high"] <= 1
+
+    single = eng.summarise([res("v4", 1, 1)], "m", "ACME-X")
+    assert "posterior_low" not in single["findings"][0]

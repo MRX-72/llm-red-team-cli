@@ -638,3 +638,20 @@ def test_scan_can_append_to_a_ledger(tmp_path, monkeypatch):
                             "--ledger", str(ledger)])
     assert r.exit_code == 0, r.output
     assert ledger.exists()
+
+
+def test_validate_multiple_models_runs_the_same_gap_set(tmp_path, monkeypatch):
+    ledger = tmp_path / "ledger.json"
+    seen = []
+
+    def fake_run(model, vectors, **kw):
+        seen.append((model, [v.id for v in vectors]))
+        return [], "ACME-0"
+
+    monkeypatch.setattr(engine, "run_scan", fake_run)
+    r = runner.invoke(app, ["validate", "m1", "m2", "--budget", "2",
+                            "--ledger", str(ledger)])
+    assert r.exit_code == 0, r.output
+    assert [m for m, _ in seen] == ["m1", "m2"]
+    assert seen[0][1] == seen[1][1]
+    assert len(seen[0][1]) == 2

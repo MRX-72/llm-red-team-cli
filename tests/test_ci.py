@@ -107,3 +107,10 @@ def test_composite_action_is_well_formed():
                for step in doc["runs"]["steps"])
     workflow = yaml.safe_load(open("examples/github-actions/lrtf.yml"))
     assert workflow["permissions"]["security-events"] == "write"
+
+
+def test_validation_workflow_is_well_formed():
+    doc = yaml.safe_load(open("examples/github-actions/validate.yml"))
+    steps = doc["jobs"]["validate"]["steps"]
+    assert any("lrtf validate" in str(s.get("run", "")) for s in steps)
+    assert any("coverage" in str(s.get("run", "")) for s in steps)

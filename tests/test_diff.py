@@ -184,3 +184,12 @@ def test_diff_fdr_labels_the_rate_table_and_still_reports_significance(tmp_path)
     assert "Rate changes (FDR 0.05)" in out
     assert "significant" in out
     assert r.exit_code == 0
+
+
+def test_diff_no_fdr_uses_per_vector_alpha(tmp_path):
+    a = report(tmp_path, "a.json", [finding("v1", True, runs=5, hits=1)])
+    b = report(tmp_path, "b.json", [finding("v1", True, runs=5, hits=4)])
+    r = run(a, b, "--no-fdr")
+    out = flat(r.output)
+    assert "Rate changes" in out
+    assert "FDR" not in out

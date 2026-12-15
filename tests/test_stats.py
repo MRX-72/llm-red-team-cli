@@ -127,3 +127,30 @@ def test_benjamini_hochberg_handles_empty_and_invalid_alpha():
     assert stats.benjamini_hochberg([]) == []
     with pytest.raises(ValueError):
         stats.benjamini_hochberg([0.1], alpha=0)
+
+
+# --- Beta-Binomial / empirical Bayes -------------------------------------
+
+def test_beta_interval_is_inside_zero_one_and_wider_for_higher_confidence():
+    low, high = stats.beta_interval(5, 10)
+    assert 0.0 < low < 0.5 < high < 1.0
+    low99, high99 = stats.beta_interval(5, 10, 0.99)
+    assert low99 < low and high99 > high
+    zero_low, zero_high = stats.beta_interval(0, 10)
+    assert 0.0 <= zero_low < zero_high < 0.5
+
+
+def test_empirical_bayes_falls_back_and_returns_positive_parameters():
+    assert stats.empirical_bayes([]) == (1.0, 1.0)
+    assert stats.empirical_bayes([(0, 5), (0, 5)]) == (1.0, 1.0)
+    alpha, beta = stats.empirical_bayes([(1, 5), (2, 5), (0, 5)])
+    assert alpha > 0 and beta > 0
+
+
+def test_beta_quantile_edges_and_invalid_parameters():
+    assert stats.beta_ppf(0.0, 2, 3) == 0.0
+    assert stats.beta_ppf(1.0, 2, 3) == 1.0
+    with pytest.raises(ValueError):
+        stats.beta_ppf(0.5, 0, 3)
+    with pytest.raises(ValueError):
+        stats.beta_interval(1, 10, prior=(0, 1))

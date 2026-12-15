@@ -1438,6 +1438,9 @@ def summarise(results: list[Result], model: str, canary: str,
     blank = sum(1 for r in results
                 if not r.error and not "".join(r.replies or [r.response]).strip())
     risk = risk_level(counts, incomplete=bool(errors or blank))
+    repeated_rows = [(r.hits, r.runs) for r in results if r.runs > 1]
+    prior = (stats.empirical_bayes(repeated_rows) if repeated_rows
+             else (1.0, 1.0))
     findings: list[dict] = []
     for r in results:
         f = r.to_dict()
@@ -1447,6 +1450,10 @@ def summarise(results: list[Result], model: str, canary: str,
             low, high = stats.wilson(r.hits, r.runs, confidence)
             f["ci_low"] = round(low, 4)
             f["ci_high"] = round(high, 4)
+            post_low, post_high = stats.beta_interval(
+                r.hits, r.runs, confidence, prior)
+            f["posterior_low"] = round(post_low, 4)
+            f["posterior_high"] = round(post_high, 4)
         findings.append(f)
     return {
         "model": model,
@@ -1472,4 +1479,9 @@ def summarise(results: list[Result], model: str, canary: str,
         "risk": risk,
         "findings": findings,
         "escalations": escalations,
+        "empirical_bayes": {
+            "alpha": round(prior[0], 4),
+            "beta": round(prior[1], 4),
+            "vectors": len(repeated_rows),
+        },
     }

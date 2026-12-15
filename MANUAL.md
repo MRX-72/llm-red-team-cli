@@ -851,12 +851,17 @@ lrtf coverage --ledger .lrtf-ledger.json --max-age-days 30
 
 `lrtf validate` is the evidence-creating command: it selects vectors with no
 fresh ledger observation in severity order, runs at most `--budget` of them, and
-writes the observations back. It does not claim a vector is strong; it only
-moves it from "unobserved" to "observed".
+writes the observations back. It accepts multiple models and runs the same
+selected gaps against each, building a model × vector evidence matrix. A nightly
+example is in `examples/github-actions/validate.yml`. It does not claim a vector
+is strong; it only moves it from "unobserved" to "observed".
 
-`lrtf diff --fdr 0.05` applies Benjamini-Hochberg correction to the rate-change
-table. With hundreds of vectors, per-vector 95% labels would otherwise create
-false discoveries by construction.
+`lrtf diff` applies Benjamini-Hochberg correction by default (`--fdr 0.05`);
+`--no-fdr` uses per-vector `--alpha`. Repeated vectors also carry a Beta-Binomial
+posterior interval (`posterior_low`/`posterior_high` and the `empirical_bayes`
+prior) alongside the Wilson interval. The prior is estimated from the suite's
+own repeated rows and capped so a few vectors cannot dominate; the reports show
+both views.
 
 ---
 

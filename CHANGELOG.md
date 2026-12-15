@@ -60,6 +60,15 @@
   rate-change significance across every vector instead of testing each one at
   95% in isolation.
 
+- `lrtf validate` accepts multiple models and runs the same gap set against
+  each, building a model × vector ledger matrix; a nightly validation workflow
+  example uploads the ledger and validation report.
+- Beta-Binomial empirical-Bayes posterior intervals (`stats.beta_interval`,
+  `stats.empirical_bayes`, `posterior_low`/`posterior_high`, `empirical_bayes`)
+  shown alongside Wilson intervals in terminal, HTML and Markdown reports.
+- `lrtf diff` applies Benjamini-Hochberg FDR correction by default (`--fdr
+  0.05`); `--no-fdr` restores per-vector `--alpha`.
+
 ### Fixed
 
 - A vector file with a YAML syntax error printed a PyYAML traceback.

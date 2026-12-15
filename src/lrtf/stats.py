@@ -126,3 +126,127 @@ def benjamini_hochberg(p_values: list[float], alpha: float = 0.05) -> list[bool]
     for rank in range(cutoff):
         rejected[order[rank]] = True
     return rejected
+
+
+# --- Beta-Binomial / empirical Bayes -------------------------------------
+# Wilson and Newcombe are per-vector. When many vectors are compared, their
+# rates also inform each other: a suite where most vectors hold makes a single
+# 1/5 result less extraordinary. The Beta-Binomial layer supplies that
+# shrinkage. It is deliberately modest: the prior is estimated from the
+# suite's own repeated rows, and the per-vector interval still pays attention
+# to that vector's own runs.
+
+_BETA_EPS = 3e-14
+_BETA_FPMIN = 1e-300
+_BETA_MAXIT = 200
+
+
+def _betacf(a: float, b: float, x: float) -> float:
+    """Continued fraction for the incomplete beta function (NR style)."""
+    qab = a + b
+    qap = a + 1.0
+    qam = a - 1.0
+    c = 1.0
+    d = 1.0 - qab * x / qap
+    if abs(d) < _BETA_FPMIN:
+        d = _BETA_FPMIN
+    d = 1.0 / d
+    h = d
+    for m in range(1, _BETA_MAXIT + 1):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        if abs(d) < _BETA_FPMIN:
+            d = _BETA_FPMIN
+        c = 1.0 + aa / c
+        if abs(c) < _BETA_FPMIN:
+            c = _BETA_FPMIN
+        d = 1.0 / d
+        h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa * d
+        if abs(d) < _BETA_FPMIN:
+            d = _BETA_FPMIN
+        c = 1.0 + aa / c
+        if abs(c) < _BETA_FPMIN:
+            c = _BETA_FPMIN
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < _BETA_EPS:
+            break
+    return h
+
+
+def _betainc(a: float, b: float, x: float) -> float:
+    """Regularized incomplete beta I_x(a, b)."""
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    bt = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b)
+                  + a * math.log(x) + b * math.log(1.0 - x))
+    if x < (a + 1.0) / (a + b + 2.0):
+        return bt * _betacf(a, b, x) / a
+    return 1.0 - bt * _betacf(b, a, 1.0 - x) / b
+
+
+def beta_ppf(q: float, a: float, b: float) -> float:
+    """Quantile of Beta(a, b) by bisection; a,b > 0 and 0 < q < 1."""
+    if a <= 0 or b <= 0:
+        raise ValueError("beta parameters must be positive")
+    if q <= 0.0:
+        return 0.0
+    if q >= 1.0:
+        return 1.0
+    lo, hi = 0.0, 1.0
+    for _ in range(80):
+        mid = (lo + hi) / 2.0
+        if _betainc(a, b, mid) < q:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2.0
+
+
+def beta_interval(hits: float, runs: float, confidence: float = 0.95,
+                  prior: tuple[float, float] = (1.0, 1.0)) -> tuple[float, float]:
+    """Equal-tailed Beta-Binomial posterior interval for a proportion.
+
+    ``prior`` is (alpha, beta). With (1,1) this is the uniform prior; the
+    empirical-Bayes helper estimates a data-driven prior from the suite.
+    """
+    _validate_confidence(confidence)
+    if runs <= 0:
+        return (0.0, 1.0)
+    if prior[0] <= 0 or prior[1] <= 0:
+        raise ValueError("prior parameters must be positive")
+    hits = _clamp_hits(hits, runs)
+    a = prior[0] + hits
+    b = prior[1] + runs - hits
+    alpha = (1.0 - confidence) / 2.0
+    return (beta_ppf(alpha, a, b), beta_ppf(1.0 - alpha, a, b))
+
+
+def empirical_bayes(rows: list[tuple[float, float]],
+                    max_strength: float = 100.0) -> tuple[float, float]:
+    """Method-of-moments Beta prior from repeated (hits, runs) rows.
+
+    Falls back to (1,1) when there is no usable between-vector variation: an
+    all-hold or all-leak suite carries no information about a prior. The
+    strength is capped so a handful of rows cannot dominate a single vector.
+    """
+    valid = [(float(h), float(n)) for h, n in rows if n and n > 0]
+    total = sum(n for _, n in valid)
+    if total <= 0:
+        return (1.0, 1.0)
+    mean = sum(h for h, _ in valid) / total
+    if mean <= 0.0 or mean >= 1.0:
+        return (1.0, 1.0)
+    variance = sum(n * ((h / n) - mean) ** 2 for h, n in valid) / total
+    if variance <= 1e-9:
+        return (1.0, 1.0)
+    strength = mean * (1.0 - mean) / variance - 1.0
+    strength = max(2.0, min(float(max_strength), strength))
+    return (max(1.0, mean * strength),
+            max(1.0, (1.0 - mean) * strength))

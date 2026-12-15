@@ -1,0 +1,45 @@
+# Nightly evidence validation. Copy to .github/workflows/validate.yml.
+#
+# The first run starts from an empty ledger, so --min-coverage is 0 here.
+# Once the ledger has a baseline, raise it (for example 0.8) to make fresh
+# evidence a real gate. Keep the ledger as an artifact or commit it.
+name: lrtf-validation
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: Space-separated litellm model names.
+        default: "openai/gpt-4o-mini anthropic/claude-3-5-haiku-latest"
+  schedule:
+    - cron: "0 5 * * 1"
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      - name: Validate evidence gaps
+        run: >-
+          lrtf validate ${{ inputs.models || 'openai/gpt-4o-mini anthropic/claude-3-5-haiku-latest' }}
+          --budget 20 --repeat 3 --ledger .lrtf-ledger.json --json validation.json
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - name: Coverage report
+        run: lrtf coverage --ledger .lrtf-ledger.json --show-unobserved
+      - name: Enforce the evidence gate
+        # Raise this once the ledger baseline is established.
+        run: lrtf coverage --ledger .lrtf-ledger.json --min-coverage 0.0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lrtf-evidence
+          path: |
+            .lrtf-ledger.json
+            validation.json
+          if-no-files-found: warn

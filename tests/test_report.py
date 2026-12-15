@@ -430,3 +430,11 @@ def test_mutation_lineage_is_rendered_in_html_and_markdown():
     assert "mutation: base64&gt;roleplay" in html or "mutation: base64>roleplay" in html
     md = report.markdown(build([f]))
     assert "*Mutation: base64>roleplay*" in md
+
+
+def test_empirical_bayes_posterior_is_rendered():
+    f = finding(runs=5, hits=2, posterior_low=0.18, posterior_high=0.75)
+    html = report.render(build([f], empirical_bayes={"alpha": 1, "beta": 1}))
+    assert "EB 95% posterior" in html
+    md = report.markdown(build([f]))
+    assert "EB 95% posterior: 18.0–75.0%" in md
