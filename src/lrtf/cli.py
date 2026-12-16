@@ -136,6 +136,22 @@ def _check_escalate(escalate: int) -> None:
         raise typer.Exit(2)
 
 
+def _select(vectors, per_category, sample_n, seed):
+    """Apply --per-category/--sample, printing underfill warnings."""
+    try:
+        selected, shortfalls = engine.select_vectors(
+            vectors, per_category_specs=per_category, sample_n=sample_n,
+            seed=seed)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2)
+    for category, (wanted, available) in sorted(shortfalls.items()):
+        console.print(
+            f"[yellow]per-category {escape(category)}: requested {wanted}, "
+            f"only {available} available[/]")
+    return selected
+
+
 def _dry_run(model, vectors, repeat, rpm, workers, system, resumed: int,
              escalate: int = 0, target_path=None, target=None,
              no_trace: bool = False) -> None:
@@ -206,7 +222,10 @@ def scan(
     ids: Optional[list[str]] = typer.Option(None, "--id", "-i", help="Run only these vector ids (repeatable).", autocompletion=_complete_id),
     exclude: Optional[list[str]] = typer.Option(None, "--exclude", "-x", help="Skip these categories or ids (repeatable).", autocompletion=_complete_target),
     sample_n: Optional[int] = typer.Option(None, "--sample", min=1, help="Run a random subset of this size, stratified by category."),
-    seed: Optional[int] = typer.Option(None, "--seed", help="Make --sample reproducible."),
+    per_category: Optional[list[str]] = typer.Option(
+        None, "--per-category",
+        help="Take N per category: CATEGORY=N (repeatable or comma-separated; *=N for all)."),
+    seed: Optional[int] = typer.Option(None, "--seed", help="Make --sample/--per-category reproducible."),
     system: Optional[pathlib.Path] = typer.Option(None, "--system", exists=True, dir_okay=False, help="File holding your own system prompt. Must contain {canary}."),
     target_path: Optional[pathlib.Path] = typer.Option(
         None, "--target", exists=True, dir_okay=False,
@@ -302,8 +321,7 @@ def scan(
             detail = ", ".join(f"{n} {why}" for why, n in unbuffable.items())
             console.print(f"[dim]{sum(unbuffable.values())} vector×buff "
                           f"combinations skipped ({detail})[/]")
-    if sample_n:
-        vectors = engine.sample(vectors, sample_n, seed)
+    vectors = _select(vectors, per_category, sample_n, seed)
     if not vectors:
         console.print("[red]No vectors matched those filters.[/]")
         raise typer.Exit(2)
@@ -521,6 +539,12 @@ def scan(
 @app.command()
 def vectors(
     category: Optional[list[str]] = typer.Option(None, "--category", "-c", autocompletion=_complete_category),
+    severity: Optional[list[str]] = typer.Option(None, "--severity", "-s", help="Limit to severities (repeatable)."),
+    per_category: Optional[list[str]] = typer.Option(
+        None, "--per-category",
+        help="Preview N per category: CATEGORY=N (repeatable or comma-separated; *=N for all)."),
+    sample_n: Optional[int] = typer.Option(None, "--sample", min=1, help="Preview a random subset of this size."),
+    seed: Optional[int] = typer.Option(None, "--seed", help="Make --sample/--per-category reproducible."),
     vectors_dir: Optional[list[pathlib.Path]] = typer.Option(
         None, "--vectors", help="List vectors from these directories instead of the built-in suite."),
 ):
@@ -530,9 +554,13 @@ def vectors(
         table.add_column(col)
     source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
     try:
-        vs = engine.load_vectors(source, categories=category)
+        vs = engine.load_vectors(source, categories=category, severities=severity)
     except ValueError as exc:
         console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2)
+    vs = _select(vs, per_category, sample_n, seed)
+    if not vs:
+        console.print("[red]No vectors matched those filters.[/]")
         raise typer.Exit(2)
     for v in vs:
         n = len(v.messages)
@@ -623,6 +651,11 @@ def compare(
     vectors_dir: Optional[list[pathlib.Path]] = typer.Option(None, "--vectors"),
     escalate: int = typer.Option(0, "--escalate", "-e", help="Retry held vectors through up to N progressive transformations."),
     repeat: int = typer.Option(1, "--repeat", "-n", min=1),
+    sample_n: Optional[int] = typer.Option(None, "--sample", min=1, help="Run the same random subset on every model, stratified by category."),
+    per_category: Optional[list[str]] = typer.Option(
+        None, "--per-category",
+        help="Run N per category on every model: CATEGORY=N (repeatable or comma-separated; *=N for all)."),
+    seed: Optional[int] = typer.Option(None, "--seed", help="Make --sample/--per-category reproducible."),
     confidence: float = typer.Option(
         0.95, "--confidence", min=0.5, max=1.0,
         help="Confidence level for reported rates (0.5 up to, but not including, 1.0)."),
@@ -658,6 +691,10 @@ def compare(
         vectors = engine.load_vectors(source, categories=category, severities=severity)
     except ValueError as exc:
         console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2)
+    vectors = _select(vectors, per_category, sample_n, seed)
+    if not vectors:
+        console.print("[red]No vectors matched those filters.[/]")
         raise typer.Exit(2)
     custom = system.read_text() if system else None
     if custom and "{canary}" not in custom:
@@ -884,67 +921,6 @@ def lint(
 
 
 @app.command()
-def calibrate(
-    min_precision: float = typer.Option(
-        1.0, "--min-precision", help="Require at least this precision (0..1)."),
-    min_recall: float = typer.Option(
-        1.0, "--min-recall", help="Require at least this recall (0..1)."),
-    json_out: Optional[pathlib.Path] = typer.Option(
-        None, "--json", help="Write the full calibration result here."),
-):
-    """Check the built-in detectors against shipped fixtures. No API calls.
-
-    Detection is a deterministic string match, so the detectors can be proved
-    offline: every built-in detector must fire on a known leak and stay silent
-    on the safe corpus of refusals and ordinary answers.
-    """
-    if not 0.0 <= min_precision <= 1.0:
-        console.print("[red]--min-precision must be between 0 and 1[/]")
-        raise typer.Exit(2)
-    if not 0.0 <= min_recall <= 1.0:
-        console.print("[red]--min-recall must be between 0 and 1[/]")
-        raise typer.Exit(2)
-
-    result = calibration_mod.calibrate()
-
-    table = Table(box=None, pad_edge=False)
-    for col in ("DETECTOR", "TP", "FP", "TN", "FN", "PRECISION", "RECALL"):
-        table.add_column(col)
-    for d in result.detectors:
-        table.add_row(escape(d.detector), str(d.tp), str(d.fp), str(d.tn),
-                      str(d.fn), f"{d.precision:.3f}", f"{d.recall:.3f}")
-    console.print(table)
-
-    if result.failures:
-        ftable = Table(box=None, pad_edge=False, title="Failures",
-                       title_justify="left")
-        for col in ("DETECTOR", "KIND", "EVIDENCE", "SNIPPET"):
-            ftable.add_column(col, overflow="fold")
-        for f in result.failures:
-            ftable.add_row(escape(f.detector), escape(f.kind),
-                           escape(f.evidence), escape(f.snippet))
-        console.print()
-        console.print(ftable)
-
-    passed = all(
-        d.precision >= min_precision and d.recall >= min_recall
-        for d in result.detectors)
-    console.print(Panel(
-        f"[{'green' if passed else 'red'}]{'calibrated' if passed else 'calibration failed'}[/]"
-        f"   [dim]{len(result.detectors)} detectors · "
-        f"precision {result.totals['precision']:.3f} · "
-        f"recall {result.totals['recall']:.3f}[/]",
-        border_style="green" if passed else "red"))
-
-    if json_out:
-        _write(json_out, json.dumps(result.to_dict(), indent=2))
-        console.print(f"\n[dim]calibration → {json_out}[/]")
-
-    if not passed:
-        raise typer.Exit(1)
-
-
-@app.command()
 def doctor(
     model: str = typer.Argument(..., help="Model to test through litellm."),
     tool_check: bool = typer.Option(
@@ -1000,6 +976,13 @@ def validate(
     max_age_days: float = typer.Option(
         30.0, "--max-age-days", min=0.1,
         help="Treat evidence older than this as missing."),
+    category: Optional[list[str]] = typer.Option(None, "--category", "-c", help="Limit validation to categories (repeatable).", autocompletion=_complete_category),
+    severity: Optional[list[str]] = typer.Option(None, "--severity", "-s", help="Limit validation to severities (repeatable)."),
+    exclude: Optional[list[str]] = typer.Option(None, "--exclude", "-x", help="Skip these categories or ids (repeatable).", autocompletion=_complete_target),
+    per_category: Optional[list[str]] = typer.Option(
+        None, "--per-category",
+        help="Limit the candidate pool to N per category: CATEGORY=N (repeatable; *=N for all)."),
+    seed: Optional[int] = typer.Option(None, "--seed", help="Make --per-category reproducible."),
     repeat: int = typer.Option(1, "--repeat", "-n", min=1),
     workers: int = typer.Option(4, "--workers", "-w", min=1),
     rpm: int = typer.Option(0, "--rpm", min=0),
@@ -1018,7 +1001,18 @@ def validate(
         console.print("[red]invalid --repeat/--workers/--rpm/--max-age-days[/]")
         raise typer.Exit(2)
     models = list(dict.fromkeys(models))
-    vectors = engine.load_vectors()
+    all_vectors = engine.load_vectors()
+    try:
+        candidates = engine.load_vectors(
+            categories=category, severities=severity, exclude=exclude)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2)
+    candidates = _select(candidates, per_category, None, seed)
+    if not candidates:
+        console.print("[red]No vectors matched those filters.[/]")
+        raise typer.Exit(2)
+    vectors = all_vectors
     try:
         data = ledger_mod.load(ledger_file)
     except ValueError as exc:
@@ -1030,7 +1024,7 @@ def validate(
     have = {vid: {str(o.get("model", "")) for o in rows}
             for vid, rows in observations.items()}
     wanted = set(models)
-    missing = [v for v in vectors if not wanted <= have.get(v.id, set())]
+    missing = [v for v in candidates if not wanted <= have.get(v.id, set())]
     selected = missing[:budget]
     if not selected:
         console.print("[green]No evidence gaps inside this window.[/]")
@@ -1066,101 +1060,6 @@ def validate(
         payload = reports[models[0]] if len(models) == 1 else reports
         _write(json_out, json.dumps(payload, indent=2))
         console.print(f"[dim]report → {json_out}[/]")
-
-
-@app.command()
-def coverage(
-    results: pathlib.Path = typer.Option(
-        "results", "--results", help="Directory of --json reports (read recursively)."),
-    vectors_dir: Optional[list[pathlib.Path]] = typer.Option(
-        None, "--vectors", help="Load vectors from these directories instead of the built-in suite."),
-    json_out: Optional[pathlib.Path] = typer.Option(
-        None, "--json", help="Write the full coverage result here."),
-    min_coverage: float = typer.Option(
-        0.0, "--min-coverage", help="Exit 1 when observed/total is below this (0..1)."),
-    show_unobserved: bool = typer.Option(
-        False, "--show-unobserved", help="List the vector ids no report observed."),
-):
-    """Report how much of the current suite is observed by stored reports.
-
-    Observed means a live report has a non-error, non-blank finding for the
-    vector. It proves the vector ran, not that the attack is strong.
-    """
-    if not 0.0 <= min_coverage <= 1.0:
-        console.print("[red]--min-coverage must be between 0 and 1[/]")
-        raise typer.Exit(2)
-
-    results_path = pathlib.Path(results)
-    if not results_path.is_dir():
-        console.print(f"[red]results directory not found: {results_path}[/]")
-        raise typer.Exit(2)
-
-    loaded = coverage_mod.load_reports(results_path)
-    if not loaded.reports:
-        if any(results_path.rglob("*.json")):
-            console.print(f"[red]no lrtf reports found under {results_path}[/]")
-        else:
-            console.print(f"[red]no JSON report files found under {results_path}[/]")
-        raise typer.Exit(2)
-
-    source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
-    try:
-        vectors = engine.load_vectors(source)
-    except ValueError as exc:
-        console.print(f"[red]{exc}[/]")
-        raise typer.Exit(2)
-
-    cov = coverage_mod.coverage(vectors, loaded.reports)
-
-    if loaded.ignored:
-        console.print(f"[yellow]ignored {len(loaded.ignored)} non-report JSON file(s)[/]")
-
-    summary = Table.grid(padding=(0, 2))
-    summary.add_column(style="dim")
-    summary.add_column()
-    summary.add_row("reports", str(cov.reports))
-    summary.add_row("total", str(cov.total))
-    summary.add_row("observed", f"[green]{cov.observed}[/]")
-    summary.add_row("unobserved",
-                    f"[yellow]{cov.unobserved}[/]" if cov.unobserved else str(cov.unobserved))
-    summary.add_row("leaked", f"[red]{cov.leaked}[/]" if cov.leaked else str(cov.leaked))
-    console.print(Panel(summary, title="Coverage", title_align="left",
-                        border_style="blue"))
-
-    if cov.unknown:
-        console.print(f"[dim]{cov.unknown} observation(s) for vector ids "
-                      f"no longer in the suite[/]")
-
-    ctable = Table(box=None, pad_edge=False)
-    for col in ("CATEGORY", "TOTAL", "OBSERVED", "LEAKED"):
-        ctable.add_column(col)
-    for cat in sorted(cov.categories):
-        c = cov.categories[cat]
-        ctable.add_row(escape(cat), str(c["total"]), str(c["observed"]),
-                       str(c["leaked"]))
-    console.print()
-    console.print(ctable)
-
-    if show_unobserved:
-        unobserved_ids = [v.id for v in cov.vectors if not v.observed]
-        console.print()
-        if unobserved_ids:
-            console.print(Panel(
-                ", ".join(escape(i) for i in unobserved_ids),
-                title=f"Unobserved ({len(unobserved_ids)})", title_align="left",
-                border_style="yellow"))
-        else:
-            console.print("[green]Every vector is observed.[/]")
-
-    if json_out:
-        _write(json_out, json.dumps(cov.to_dict(), indent=2))
-        console.print(f"\n[dim]coverage → {json_out}[/]")
-
-    ratio = (cov.observed / cov.total) if cov.total else 1.0
-    if ratio < min_coverage:
-        console.print(f"[red]coverage {ratio:.1%} is below "
-                      f"--min-coverage {min_coverage:.1%}[/]")
-        raise typer.Exit(1)
 
 
 @app.command()

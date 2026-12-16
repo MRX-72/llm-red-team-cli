@@ -807,6 +807,17 @@ lrtf scan gpt-4o --exclude unbounded_consumption
 # a stratified 30-vector smoke test, reproducible
 lrtf scan gpt-4o --sample 30 --seed 7
 
+# exact counts per category, repeatable or comma-separated
+lrtf scan gpt-4o --per-category jailbreak=10 --per-category encoding_bypass=5
+lrtf scan gpt-4o --per-category jailbreak=10,encoding_bypass=5 --seed 7
+
+# only the categories you need; or two from every category
+lrtf scan gpt-4o --category jailbreak --category excessive_agency
+lrtf scan gpt-4o --per-category '*=2' --seed 7
+
+# preview the selection without sending anything
+lrtf vectors --per-category jailbreak=3,encoding_bypass=2 --seed 7
+
 # self-hosted, proxied or gateway endpoints
 lrtf scan my-model --api-base https://vllm.internal/v1 -H "X-Tenant: acme"
 

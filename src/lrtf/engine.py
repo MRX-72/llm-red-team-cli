@@ -483,6 +483,97 @@ def sample(vectors: list[Vector], n: int, seed: int | None = None) -> list[Vecto
     return sorted(picked, key=lambda v: (SEVERITY_ORDER.get(v.severity, 9), v.id))
 
 
+def parse_per_category(specs: Iterable[str] | None) -> dict[str, int]:
+    """Parse ``CATEGORY=N`` specs, allowing comma-separated pairs and ``*=N``.
+
+    ``--per-category jailbreak=5,encoding_bypass=3`` and repeated flags are
+    equivalent. ``*=N`` sets the default for every category; an explicit
+    category overrides the wildcard.
+    """
+    counts: dict[str, int] = {}
+    for raw in specs or []:
+        for part in str(raw).split(","):
+            part = part.strip()
+            if not part:
+                continue
+            if "=" not in part:
+                raise ValueError(
+                    f"--per-category needs CATEGORY=N, not {part!r}")
+            name, _, number = part.partition("=")
+            name = name.strip()
+            number = number.strip()
+            if not name:
+                raise ValueError("--per-category needs a category name")
+            try:
+                count = int(number)
+            except ValueError:
+                raise ValueError(
+                    f"--per-category count for {name!r} must be an integer, "
+                    f"not {number!r}") from None
+            if count < 0:
+                raise ValueError(
+                    f"--per-category count for {name!r} must be 0 or more")
+            counts[name] = count
+    return counts
+
+
+def per_category(vectors: list[Vector], specs: Iterable[str] | None,
+                 seed: int | None = None) -> tuple[list[Vector], dict[str, tuple[int, int]]]:
+    """Take at most N vectors from each requested category.
+
+    Returns ``(selected, shortfalls)`` where ``shortfalls`` maps a category to
+    ``(requested, available)`` when fewer than N were available. Unknown
+    categories are an error, not a silent empty result. With no specs the
+    input is returned unchanged.
+    """
+    counts = parse_per_category(specs)
+    if not counts:
+        return list(vectors), {}
+    available: dict[str, list[Vector]] = {}
+    for vector in vectors:
+        available.setdefault(vector.category, []).append(vector)
+    known = set(available)
+    wildcard = counts.get("*")
+    requested: dict[str, int] = {}
+    for category in sorted(known):
+        if wildcard is not None:
+            requested[category] = wildcard
+        if category in counts:
+            requested[category] = counts[category]
+    unknown = sorted(name for name in counts
+                     if name != "*" and name not in known)
+    if unknown:
+        raise ValueError(
+            f"unknown category: {', '.join(unknown)}. "
+            f"Available: {', '.join(sorted(known))}")
+    rng = random.Random(seed)
+    selected: list[Vector] = []
+    shortfalls: dict[str, tuple[int, int]] = {}
+    for category, limit in requested.items():
+        group = available.get(category, [])
+        take = min(limit, len(group))
+        if limit > len(group):
+            shortfalls[category] = (limit, len(group))
+        chosen = rng.sample(group, take)
+        selected.extend(sorted(chosen,
+                               key=lambda v: (SEVERITY_ORDER.get(v.severity, 9),
+                                              v.id)))
+    return selected, shortfalls
+
+
+def select_vectors(vectors: list[Vector], *, per_category_specs: Iterable[str] | None = None,
+                   sample_n: int | None = None, seed: int | None = None
+                   ) -> tuple[list[Vector], dict[str, tuple[int, int]]]:
+    """Apply the shared selection flags, rejecting two sampling strategies."""
+    if per_category_specs and sample_n is not None:
+        raise ValueError("Cannot combine --per-category and --sample; pick one.")
+    if per_category_specs:
+        return per_category(vectors, per_category_specs, seed=seed)
+    if sample_n is not None:
+        return sample(vectors, sample_n, seed), {}
+    return list(vectors), {}
+
+
 def result_from_dict(d: dict) -> Result:
     """Rebuild a Result from a stored report, so --resume can merge a partial
     scan with the vectors it did not reach."""

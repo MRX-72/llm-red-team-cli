@@ -69,6 +69,12 @@
 - `lrtf diff` applies Benjamini-Hochberg FDR correction by default (`--fdr
   0.05`); `--no-fdr` restores per-vector `--alpha`.
 
+- Per-category vector selection: `--per-category CATEGORY=N` (repeatable or
+  comma-separated, `*=N` for all categories), seeding with `--seed`, shortfall
+  warnings, unknown-category errors, and `--category`-only filtering. Available
+  on `scan`, `compare`, `validate` and `vectors`; the same subset is used across
+  models in `compare`.
+
 ### Fixed
 
 - A vector file with a YAML syntax error printed a PyYAML traceback.

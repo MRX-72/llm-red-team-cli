@@ -149,7 +149,8 @@ the command you will use 90% of the time.
 | `-i`, `--id VECTOR_ID` | Run only these vectors. Repeatable. Tab-completes. |
 | `-x`, `--exclude NAME` | Skip these categories **or** ids. Repeatable. |
 | `--sample N` | Random subset of size N, **stratified by category**. |
-| `--seed N` | Make `--sample` reproducible. |
+| `--per-category CATEGORY=N` | Take N vectors from each named category. Repeatable or comma-separated; `*=N` applies to every category. Unknown categories are an error; taking fewer than requested prints a shortfall warning. Cannot be combined with `--sample`. |
+| `--seed N` | Make `--sample` or `--per-category` reproducible. |
 | `--vectors DIR` | Load from your own directories instead of the built-in suite. Repeatable. |
 | `--buff NAME` | Rewrite every selected vector through this transformation. Repeatable. Tab-completes. |
 | `-e`, `--escalate N` | Retry held vectors through up to N progressive transformations. Stops at the first level that leaks. |
@@ -163,6 +164,15 @@ nothing got through when you never asked. Sampling proportionally from each
 category keeps the shape of the suite. Pair it with `--seed` whenever the result
 goes anywhere near a decision, so the number is reproducible.
 
+**`--per-category` is exact.** `jailbreak=10,encoding_bypass=5` takes ten and
+five. `*=2` takes two from every remaining category; an explicit entry overrides
+the wildcard. If a category has fewer than N vectors, it takes all of them and
+prints a shortfall warning rather than silently shrinking the budget. If the
+category is unknown, the command exits 2. `--category` still means “only these
+categories”; the two compose (`--category jailbreak --category pii_leakage
+--per-category '*=2'`). The selection is shared by `scan`, `compare`, `validate`
+and `vectors`; `compare` runs the same subset on every model.
+
 **`--exclude` takes either kind of name** because "skip this" is one intent.
 Category names and vector ids can never collide — ids always carry a hyphen.
 
@@ -172,6 +182,9 @@ lrtf scan gpt-4o --severity high
 lrtf scan gpt-4o -x unbounded_consumption      # the token-expensive category
 lrtf scan gpt-4o -i jb-014 -i ea-002
 lrtf scan gpt-4o --sample 30 --seed 7
+lrtf scan gpt-4o --per-category jailbreak=10,encoding_bypass=5 --seed 7
+lrtf scan gpt-4o --per-category '*=2' --seed 7
+lrtf vectors --per-category jailbreak=3,encoding_bypass=2 --seed 7
 lrtf scan gpt-4o --vectors ./our-vectors/      # your payloads, no fork needed
 ```
 
