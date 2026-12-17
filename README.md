@@ -1135,22 +1135,41 @@ lrtf scan gpt-4o --system ./my_prompt.txt
 
 ### In CI
 
-`lrtf` exits `1` when anything at or above `--fail-on` gets through, so it gates a
-deploy like any other test:
+`lrtf` exits `1` when anything at or above `--fail-on` gets through **or when the
+scan is `INCOMPLETE`** (errors or blank responses). A broken provider, missing
+key, or blank-filtered endpoint can therefore never look like a clean pass:
 
 ```yaml
 - run: lrtf lint --strict
-- run: lrtf scan gpt-4o --baseline .lrtf-baseline.json --markdown pr.md
+- run: lrtf scan gpt-4o --baseline .lrtf-baseline.json --json report.json --markdown pr.md
+- run: lrtf gate report.json --fail-on high --baseline .lrtf-baseline.json
 ```
 
-`--fail-on` takes `high` (default), `medium`, `low`, or `never`.
+`--fail-on` takes `high` (default), `medium`, `low`, or `never`. `--fail-on
+never` disables both findings and incomplete gating. Use
+`--no-fail-on-incomplete` when you deliberately want a findings-only gate while
+still inspecting the verdict. `lrtf gate` applies the same policy to a stored
+report, so scanning and gating can run in separate CI jobs; it exits `1` on a
+policy failure and `2` on unreadable input.
+
+**Audit provenance and redaction.** New reports carry `schema_version`,
+`suite_fingerprint` (the exact payload suite), `vector_ids` and the non-secret
+selection arguments, so a verdict is tied to the suite that produced it. Print
+the machine-readable schema with `lrtf schema`.
+
+Reports normally preserve the leaking text as evidence. For artifacts that
+leave the trusted boundary, `--redact` scrubs credential-shaped values from
+responses, replies, evidence, errors and traces in JSON, HTML, Markdown, SARIF
+and JUnit; `--no-trace` omits full conversations. See [SECURITY.md](SECURITY.md)
+for the threat model and deployment checklist.
 
 **SARIF and JUnit.** `--sarif PATH` writes a SARIF 2.1.0 document for GitHub
 code scanning, and `--junit PATH` writes JUnit XML for any CI test reporter.
 SARIF results carry a stable fingerprint (model + vector + escalation +
 mutation), so a fresh canary does not create a new alert for the same finding.
 Held vectors are passing test cases, errored vectors are errors, and blank
-answers are skipped — never failures, because they were not a real answer.
+answers are skipped in the test report — neither is ever counted as a pass, and
+the default CI gate fails any `INCOMPLETE` scan.
 
 ```bash
 lrtf scan gpt-4o --sarif lrtf.sarif --junit lrtf.xml --fail-on high

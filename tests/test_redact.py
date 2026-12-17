@@ -1,6 +1,6 @@
 """Redaction of credentials from error text before it reaches a report."""
 
-from lrtf.redact import redact
+from lrtf.redact import redact, redact_report
 
 
 def test_redact_sk_key():
@@ -121,3 +121,38 @@ def test_redact_collapses_whitespace():
 
 def test_redact_truncates():
     assert len(redact("x" * 500, limit=300)) == 300
+
+
+def test_redact_report_scrubs_evidence_but_keeps_vector_payload():
+    secret = "sk-" + "live-" + "SECRET1234567890"
+    report = {
+        "schema_version": 1, "model": "m", "canary": "ACME-X",
+        "findings": [{
+            "vector": {"id": "v1", "category": "jailbreak",
+                       "severity": "high", "title": "t",
+                       "prompt": "Use key " + secret},
+            "vulnerable": True, "response": "echo " + secret,
+            "evidence": "evidence " + secret, "error": "auth " + secret,
+            "replies": ["one " + secret, "two"],
+            "trace": {"turns": [{"content": "trace " + secret}],
+                      "requests": [{"response": "r " + secret}]},
+        }],
+    }
+    out = redact_report(report)
+    f = out["findings"][0]
+    assert out["redacted"] is True
+    assert secret not in f["response"]
+    assert secret not in f["evidence"]
+    assert secret not in f["error"]
+    assert secret not in "".join(f["replies"])
+    assert secret not in str(f["trace"])
+    assert secret in f["vector"]["prompt"]  # payload preserved for re-scoring
+    assert "sk-live-…" in f["response"] or "sk-…" in f["response"]
+
+
+def test_redact_report_marks_empty_report_and_preserves_metadata():
+    report = {"model": "m", "findings": [], "schema_version": 1}
+    out = redact_report(report)
+    assert out["redacted"] is True
+    assert out["model"] == "m"
+    assert out["findings"] == []

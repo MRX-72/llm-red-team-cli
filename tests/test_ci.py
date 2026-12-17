@@ -114,3 +114,12 @@ def test_validation_workflow_is_well_formed():
     steps = doc["jobs"]["validate"]["steps"]
     assert any("lrtf validate" in str(s.get("run", "")) for s in steps)
     assert any("coverage" in str(s.get("run", "")) for s in steps)
+
+
+def test_composite_action_does_not_interpolate_inputs_into_shell():
+    doc = yaml.safe_load(open(".github/actions/lrtf/action.yml"))
+    for step in doc["runs"]["steps"]:
+        run = str(step.get("run", ""))
+        assert "${{ inputs." not in run, step.get("name")
+    install = next(s for s in doc["runs"]["steps"] if s.get("name") == "Install lrtf")
+    assert "LRTF_INSTALL" in install["run"]

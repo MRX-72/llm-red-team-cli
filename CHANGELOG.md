@@ -1,8 +1,28 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 ### Added
+
+- `lrtf gate REPORT...`: apply `--fail-on`, baseline and incomplete-scan policy
+  to stored `--json` reports without calling a model. Supports multiple
+  reports; exits `1` on policy failure and `2` on invalid input.
+- Fail-closed CI defaults: `scan` now exits `1` on an `INCOMPLETE` scan
+  (provider errors or blank responses) unless `--no-fail-on-incomplete` or
+  `--fail-on never` is passed. `validate` exits `1` on an incomplete pass
+  unless `--no-fail-on-incomplete`; `compare --fail-on high` applies the same
+  policy to every model.
+- Report audit provenance: `schema_version`, `suite_fingerprint`,
+  `vector_ids`, non-secret `selection`, `redacted`; SARIF run properties carry
+  them too. `lrtf schema` prints the report JSON Schema.
+- `--redact` on `scan`, `compare` and `validate`: scrub credential-shaped values
+  from responses, replies, evidence, errors, traces and target metadata before writing JSON,
+  HTML, Markdown, SARIF or JUnit, while preserving vector payloads.
+- `--id` and `--exclude` on `compare` for selection parity with `scan`.
+- `SECURITY.md` with threat model, trust boundaries, data handling and a
+  deployment checklist; hardened composite action input handling; CI now runs
+  strict lint, detector calibration, schema export, validate dry-run and
+  `pip check`.
 
 - Statistical verdicts for repeated scans: `stats.wilson` (Wilson score
   interval), `stats.newcombe` (interval for a difference of proportions),

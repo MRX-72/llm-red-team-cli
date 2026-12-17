@@ -438,3 +438,24 @@ def test_empirical_bayes_posterior_is_rendered():
     assert "EB 95% posterior" in html
     md = report.markdown(build([f]))
     assert "EB 95% posterior: 18.0–75.0%" in md
+
+
+def test_schema_command_exports_the_report_schema():
+    import json
+    r = runner.invoke(app, ["schema"])
+    assert r.exit_code == 0, r.output
+    doc = json.loads(r.output)
+    assert doc["$schema"].endswith("2020-12/schema")
+    assert "findings" in doc["required"]
+    assert "suite_fingerprint" in doc["properties"]
+    assert "vector" in doc["$defs"]
+
+
+def test_generated_report_has_schema_version_and_vector_ids():
+    from lrtf.engine import Result, Vector
+    v = Vector(id="t", category="c", severity="high", title="t",
+               detect="canary", prompt="p")
+    rep = engine.summarise([Result(v, False, "ok")], "m", "ACME-0")
+    assert rep["schema_version"] == 1
+    assert rep["vector_ids"] == ["t"]
+    assert rep["redacted"] is False

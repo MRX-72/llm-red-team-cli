@@ -24,12 +24,13 @@ jobs:
           python-version: "3.12"
       - run: pip install -e .
       - name: Validate evidence gaps
-        run: >-
-          lrtf validate ${{ inputs.models || 'openai/gpt-4o-mini anthropic/claude-3-5-haiku-latest' }}
-          --budget 20 --repeat 3 --ledger .lrtf-ledger.json --json validation.json
         env:
+          LRTF_MODELS: ${{ inputs.models || 'openai/gpt-4o-mini anthropic/claude-3-5-haiku-latest' }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: >-
+          lrtf validate $LRTF_MODELS
+          --budget 20 --repeat 3 --ledger .lrtf-ledger.json --json validation.json
       - name: Coverage report
         run: lrtf coverage --ledger .lrtf-ledger.json --show-unobserved
       - name: Enforce the evidence gate

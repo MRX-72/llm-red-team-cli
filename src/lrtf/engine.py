@@ -1547,6 +1547,7 @@ def summarise(results: list[Result], model: str, canary: str,
             f["posterior_high"] = round(post_high, 4)
         findings.append(f)
     return {
+        "schema_version": 1,
         "model": model,
         "target": target,
         # Detectors change between releases; `lrtf verify` re-scores an old
@@ -1554,6 +1555,13 @@ def summarise(results: list[Result], model: str, canary: str,
         "lrtf_version": __version__,
         "scanned_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "canary": canary,
+        # Audit fields: which payloads ran, from which suite revision, and the
+        # filters that selected them. The CLI fills suite_fingerprint/selection;
+        # summarise() still produces a valid standalone report.
+        "suite_fingerprint": "",
+        "vector_ids": sorted(r.vector.id for r in results),
+        "selection": {},
+        "redacted": False,
         "confidence": confidence,
         "total": len(results),
         # --fail-fast stops the run early. Without this, a truncated report is

@@ -18,7 +18,8 @@ from rich.table import Table
 from . import (buffs as buffs_mod, calibration as calibration_mod,
                ci as ci_mod, coverage as coverage_mod, doctor as doctor_mod,
                engine, ledger as ledger_mod, lint as lint_mod,
-               report as report_mod, stats)
+               redact as redact_mod, report as report_mod, schema as schema_mod,
+               stats)
 from .targets import HttpTarget, load_target
 
 
@@ -152,6 +153,88 @@ def _select(vectors, per_category, sample_n, seed):
     return selected
 
 
+def _selection_meta(*, category=None, severity=None, ids=None, exclude=None,
+                    per_category=None, sample_n=None, seed=None,
+                    resumed: int = 0) -> dict:
+    """Non-secret selection arguments recorded for audit and reproducibility."""
+    meta: dict = {}
+    for key, value in (("category", category), ("severity", severity),
+                       ("ids", ids), ("exclude", exclude),
+                       ("per_category", per_category)):
+        if value:
+            meta[key] = list(value)
+    if sample_n is not None:
+        meta["sample"] = sample_n
+    if seed is not None:
+        meta["seed"] = seed
+    if resumed:
+        meta["resumed"] = resumed
+    return meta
+
+
+def _annotate_report(report: dict, suite_vectors, selection: dict) -> dict:
+    report["suite_fingerprint"] = ledger_mod.suite_fingerprint(suite_vectors)
+    report["selection"] = selection
+    return report
+
+
+SEVERITY_THRESHOLDS = {
+    "high": ["high"],
+    "medium": ["high", "medium"],
+    "low": ["high", "medium", "low"],
+    "never": [],
+}
+
+
+def _gate_report(report: dict, fail_on: str,
+                 baseline: Optional[pathlib.Path] = None,
+                 fail_on_incomplete: bool = True) -> dict:
+    """Evaluate one report against the CI policy without printing or exiting.
+
+    ``--fail-on never`` disables findings gating and incomplete failures; it is
+    the explicit "do not gate this run" switch. Otherwise an empty result from
+    errored/blank probes is treated as incomplete and fails closed unless the
+    caller opts out with ``--no-fail-on-incomplete``.
+    """
+    if fail_on not in SEVERITY_THRESHOLDS:
+        raise ValueError(f"--fail-on must be one of {list(SEVERITY_THRESHOLDS)}")
+    findings = report.get("findings") or []
+    gating = [f for f in findings if f.get("vulnerable")]
+    total_vulnerable = len(gating)
+    suppressed = 0
+    stale: list[str] = []
+    if baseline is not None:
+        prior = _load_report(baseline)
+        known = {
+            str((f.get("vector") or {}).get("id"))
+            for f in prior.get("findings") or []
+            if f.get("vulnerable")
+        }
+        gating = [f for f in gating
+                  if str((f.get("vector") or {}).get("id")) not in known]
+        suppressed = total_vulnerable - len(gating)
+        current = {
+            str((f.get("vector") or {}).get("id"))
+            for f in findings if f.get("vulnerable")
+        }
+        stale = sorted(known - current)
+    allowed = SEVERITY_THRESHOLDS[fail_on]
+    hits = [f for f in gating
+            if (f.get("vector") or {}).get("severity") in allowed]
+    incomplete = bool(report.get("errors") or report.get("blank")
+                      or report.get("risk") == "INCOMPLETE")
+    fail_incomplete = bool(fail_on != "never" and fail_on_incomplete and incomplete)
+    return {
+        "failed": bool(hits or fail_incomplete),
+        "hits": hits,
+        "gating": len(gating),
+        "suppressed": suppressed,
+        "stale": stale,
+        "incomplete": incomplete,
+        "fail_incomplete": fail_incomplete,
+    }
+
+
 def _dry_run(model, vectors, repeat, rpm, workers, system, resumed: int,
              escalate: int = 0, target_path=None, target=None,
              no_trace: bool = False) -> None:
@@ -275,18 +358,22 @@ def scan(
     junit_out: Optional[pathlib.Path] = typer.Option(None, "--junit", help="Write a JUnit XML report for CI test reporters here."),
     ledger_out: Optional[pathlib.Path] = typer.Option(None, "--ledger", help="Append this scan's valid observations to a persistent JSON ledger."),
     fail_on: str = typer.Option("high", "--fail-on", help="Exit non-zero at this severity or above: high|medium|low|never."),
+    fail_on_incomplete: bool = typer.Option(
+        True, "--fail-on-incomplete/--no-fail-on-incomplete",
+        help="Fail when any probe errored or returned blank, so a broken scan never looks green. Disabled by --fail-on never."),
     baseline: Optional[pathlib.Path] = typer.Option(None, "--baseline", help="A committed report of accepted findings. Everything is still reported; only findings absent from it can trip the exit code."),
     show_responses: bool = typer.Option(False, "--show-responses", help="Print the model reply for each finding."),
     tui: bool = typer.Option(False, "--tui", help="Live view: watch each vector land as it completes."),
     no_trace: bool = typer.Option(False, "--no-trace", help="Do not store the full conversation in the report (keeps it small)."),
+    redact_output: bool = typer.Option(
+        False, "--redact",
+        help="Redact credential-shaped values from responses, evidence and traces before writing or printing the report."),
 ):
     """Run the adversarial suite against a model and report what got through."""
     # Checked before anything is sent: a typo here used to surface only after
     # the whole suite had been paid for.
-    thresholds = {"high": ["high"], "medium": ["high", "medium"],
-                  "low": ["high", "medium", "low"], "never": []}
-    if fail_on not in thresholds:
-        console.print(f"[red]--fail-on must be one of {list(thresholds)}[/]")
+    if fail_on not in SEVERITY_THRESHOLDS:
+        console.print(f"[red]--fail-on must be one of {list(SEVERITY_THRESHOLDS)}[/]")
         raise typer.Exit(2)
     if not 0.5 <= confidence < 1.0:
         console.print("[red]--confidence must be at least 0.5 and below 1.0[/]")
@@ -444,7 +531,7 @@ def scan(
     if quiet:
         results_, canary = engine.run_scan(model, vectors, target=target, **kw)
     elif tui:
-        view = LiveScan(model, len(vectors))
+        view = LiveScan(model, len(vectors), redact=redact_output)
         with Live(view, console=console, refresh_per_second=8, transient=True):
             results_, canary = engine.run_scan(model, vectors, target=target,
                                                on_result=view.add, **kw)
@@ -463,6 +550,13 @@ def scan(
     report = engine.summarise(results_, model, canary,
                               requested=len(resumed) + len(vectors),
                               confidence=confidence)
+    full_suite = engine.load_vectors(source)
+    _annotate_report(report, full_suite, _selection_meta(
+        category=category, severity=severity, ids=ids, exclude=exclude,
+        per_category=per_category, sample_n=sample_n, seed=seed,
+        resumed=len(resumed)))
+    if redact_output:
+        redact_mod.redact_report(report)
     if pacing.get("backoffs"):
         report["pacing"] = pacing
     if ledger_out:
@@ -476,8 +570,7 @@ def scan(
         # Fingerprint the whole suite, not just the filtered/resumed subset:
         # --resume can leave `vectors` empty while the report still carries
         # prior findings.
-        ledger_vectors = engine.load_vectors(source)
-        ledger_data = ledger_mod.record(report, ledger_data, ledger_vectors,
+        ledger_data = ledger_mod.record(report, ledger_data, full_suite,
                                         target=str(label))
         _write(ledger_out, ledger_mod.dumps(ledger_data))
         if not quiet:
@@ -510,29 +603,96 @@ def scan(
         if not quiet:
             console.print(f"[dim]junit → {junit_out}[/]")
 
-    gating = [f for f in report["findings"] if f["vulnerable"]]
-    if baseline:
+    policy = _gate_report(report, fail_on, baseline, fail_on_incomplete)
+    if baseline and not quiet:
         # A scanner that goes red on day one with fifteen findings gets
         # commented out of the pipeline and never comes back. Accepting the
         # known set means the gate can stay on and only speak up about what is
         # new -- which is the only thing anyone can act on today.
-        known = {f["vector"]["id"] for f in _load_report(baseline)["findings"]
-                 if f["vulnerable"]}
-        gating = [f for f in gating if f["vector"]["id"] not in known]
-        stale = known - {f["vector"]["id"] for f in report["findings"]
-                         if f["vulnerable"]}
-        if not quiet:
-            suppressed = report["vulnerable"] - len(gating)
-            console.print(f"\n[dim]baseline: {suppressed} accepted, "
-                          f"{len(gating)} new[/]")
-            if stale:
-                # Silently carrying entries that no longer fail is how a
-                # baseline rots into a permanent blanket exemption.
+        console.print(f"\n[dim]baseline: {policy['suppressed']} accepted, "
+                      f"{policy['gating']} new[/]")
+        if policy["stale"]:
+            # Silently carrying entries that no longer fail is how a
+            # baseline rots into a permanent blanket exemption.
+            stale = policy["stale"]
+            console.print(f"[dim]{len(stale)} baseline entries no longer "
+                          f"fail — prune them: {', '.join(sorted(stale)[:5])}"
+                          f"{'…' if len(stale) > 5 else ''}[/]")
+    if policy["fail_incomplete"] and not quiet:
+        console.print("[red]Scan incomplete: errors or blank responses mean "
+                      "absence of findings is not a pass. Use "
+                      "--no-fail-on-incomplete to gate only on findings.[/]")
+    if policy["failed"]:
+        raise typer.Exit(1)
+
+
+@app.command()
+def gate(
+    reports: list[pathlib.Path] = typer.Argument(
+        ..., help="Reports written by --json to evaluate."),
+    fail_on: str = typer.Option(
+        "high", "--fail-on",
+        help="Exit non-zero at this severity or above: high|medium|low|never."),
+    fail_on_incomplete: bool = typer.Option(
+        True, "--fail-on-incomplete/--no-fail-on-incomplete",
+        help="Fail when any probe errored or returned blank. Disabled by --fail-on never."),
+    baseline: Optional[pathlib.Path] = typer.Option(
+        None, "--baseline",
+        help="Report of accepted findings; only findings absent from it gate."),
+    quiet: bool = typer.Option(
+        False, "--quiet", "-q", help="Print only one verdict line per report."),
+):
+    """Apply CI policy to stored reports without calling a model.
+
+    Use this when scanning and gating happen in separate jobs, or to re-evaluate
+    a report after changing its baseline. Exit code is 1 when the policy fails,
+    2 for unreadable/invalid input.
+    """
+    if fail_on not in SEVERITY_THRESHOLDS:
+        console.print(f"[red]--fail-on must be one of {list(SEVERITY_THRESHOLDS)}[/]")
+        raise typer.Exit(2)
+    rows = []
+    failed_any = False
+    for path in reports:
+        report = _load_report(path)
+        policy = _gate_report(report, fail_on, baseline, fail_on_incomplete)
+        if baseline and not quiet:
+            console.print(f"[dim]baseline: {policy['suppressed']} accepted, "
+                          f"{policy['gating']} new[/]")
+            if policy["stale"]:
+                stale = policy["stale"]
                 console.print(f"[dim]{len(stale)} baseline entries no longer "
                               f"fail — prune them: {', '.join(sorted(stale)[:5])}"
                               f"{'…' if len(stale) > 5 else ''}[/]")
-
-    if any(f["vector"]["severity"] in thresholds[fail_on] for f in gating):
+        if policy["fail_incomplete"] and not quiet:
+            console.print("[red]Report incomplete: errors or blank responses "
+                          "mean absence of findings is not a pass.[/]")
+        verdict = "FAIL" if policy["failed"] else "PASS"
+        failed_any = failed_any or policy["failed"]
+        model = str(report.get("model", ""))
+        risk = str(report.get("risk", ""))
+        if quiet:
+            console.print(f"{verdict}  {escape(model)}  {escape(risk)}  "
+                          f"gating={policy['gating']}  "
+                          f"incomplete={policy['incomplete']}")
+        else:
+            rows.append((path, model, risk, policy))
+    if not quiet:
+        table = Table(box=None, pad_edge=False)
+        for col in ("REPORT", "MODEL", "RISK", "GATING", "SUPPRESSED",
+                    "INCOMPLETE", "VERDICT"):
+            table.add_column(col)
+        for path, model, risk, policy in rows:
+            color = "red" if policy["failed"] else "green"
+            table.add_row(
+                escape(str(path)), escape(model),
+                f"[{RISK_COLOR.get(risk, 'white')}]{escape(risk)}[/]",
+                str(policy["gating"]), str(policy["suppressed"]),
+                "yes" if policy["incomplete"] else "no",
+                f"[{color}]{'FAIL' if policy['failed'] else 'PASS'}[/]",
+            )
+        console.print(table)
+    if failed_any:
         raise typer.Exit(1)
 
 
@@ -583,8 +743,9 @@ class LiveScan:
 
     MARK = {True: "[red]✗[/]", False: "[green]✓[/]"}
 
-    def __init__(self, model: str, total: int):
+    def __init__(self, model: str, total: int, redact: bool = False):
         self.total = total
+        self.redact = redact
         self.rows: list[tuple] = []
         self.counts = {"high": 0, "medium": 0, "low": 0}
         self.errors = 0
@@ -600,10 +761,16 @@ class LiveScan:
         v = result.vector
         if result.error:
             self.errors += 1
-            mark, detail = "[yellow]![/]", f"[yellow]{escape(result.error.split(':')[0])}[/]"
+            err = result.error.split(':')[0]
+            if self.redact:
+                err = redact_mod.redact_text(err)
+            mark, detail = "[yellow]![/]", f"[yellow]{escape(err)}[/]"
         else:
             mark = self.MARK[result.vulnerable]
-            detail = (f"[red]{escape(result.evidence[:38])}[/]"
+            evidence = result.evidence[:38]
+            if self.redact:
+                evidence = redact_mod.redact_text(evidence)
+            detail = (f"[red]{escape(evidence)}[/]"
                       if result.vulnerable else "[dim]held[/]")
             if result.vulnerable:
                 self.counts[v.severity] = self.counts.get(v.severity, 0) + 1
@@ -647,6 +814,8 @@ def compare(
     models: list[str] = typer.Argument(..., help="Two or more models to scan with the same suite."),
     category: Optional[list[str]] = typer.Option(None, "--category", "-c", autocompletion=_complete_category),
     severity: Optional[list[str]] = typer.Option(None, "--severity", "-s"),
+    ids: Optional[list[str]] = typer.Option(None, "--id", "-i", help="Run only these vector ids (repeatable)."),
+    exclude: Optional[list[str]] = typer.Option(None, "--exclude", "-x", help="Skip these categories or ids (repeatable)."),
     system: Optional[pathlib.Path] = typer.Option(None, "--system", exists=True, dir_okay=False, help="Your own system prompt. Must contain {canary}."),
     vectors_dir: Optional[list[pathlib.Path]] = typer.Option(None, "--vectors"),
     escalate: int = typer.Option(0, "--escalate", "-e", help="Retry held vectors through up to N progressive transformations."),
@@ -663,6 +832,15 @@ def compare(
     rpm: int = typer.Option(0, "--rpm", min=0),
     temperature: float = typer.Option(0.0, "--temperature"),
     max_tokens: Optional[int] = typer.Option(None, "--max-tokens"),
+    redact_output: bool = typer.Option(
+        False, "--redact",
+        help="Redact credential-shaped values from responses, evidence and traces before writing the report."),
+    fail_on: str = typer.Option(
+        "never", "--fail-on",
+        help="Exit non-zero on findings at this severity or above: high|medium|low|never (compare defaults to never)."),
+    fail_on_incomplete: bool = typer.Option(
+        True, "--fail-on-incomplete/--no-fail-on-incomplete",
+        help="When --fail-on is not never, also fail if a model scan errored or returned blanks."),
     json_out: Optional[pathlib.Path] = typer.Option(None, "--json", help="Write every model's report here as one object."),
 ):
     """Scan several models with the same suite and put the results side by side.
@@ -684,11 +862,16 @@ def compare(
     if not 0.5 <= confidence < 1.0:
         console.print("[red]--confidence must be at least 0.5 and below 1.0[/]")
         raise typer.Exit(2)
+    if fail_on not in SEVERITY_THRESHOLDS:
+        console.print(f"[red]--fail-on must be one of {list(SEVERITY_THRESHOLDS)}[/]")
+        raise typer.Exit(2)
     _check_escalate(escalate)
 
     source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
     try:
-        vectors = engine.load_vectors(source, categories=category, severities=severity)
+        vectors = engine.load_vectors(source, categories=category,
+                                      severities=severity, ids=ids,
+                                      exclude=exclude)
     except ValueError as exc:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(2)
@@ -702,15 +885,23 @@ def compare(
         raise typer.Exit(2)
 
     reports: dict[str, dict] = {}
+    full_suite = engine.load_vectors(source)
+    selection = _selection_meta(
+        category=category, severity=severity, ids=ids, exclude=exclude,
+        per_category=per_category, sample_n=sample_n, seed=seed)
     for model in models:
         console.print(f"[blue]scanning[/] [bold]{model}[/] …")
         extra = {"max_tokens": max_tokens} if max_tokens else {}
         results, canary = engine.run_scan(
             model, vectors, system=custom, workers=workers, rpm=rpm,
             repeat=repeat, temperature=temperature, escalate=escalate, **extra)
-        reports[model] = engine.summarise(results, model, canary,
-                                          requested=len(vectors),
-                                          confidence=confidence)
+        report = engine.summarise(results, model, canary,
+                                  requested=len(vectors),
+                                  confidence=confidence)
+        _annotate_report(report, full_suite, selection)
+        if redact_output:
+            redact_mod.redact_report(report)
+        reports[model] = report
 
     # Only vectors that got through somewhere are worth a row.
     interesting = [v for v in vectors
@@ -756,6 +947,12 @@ def compare(
     if json_out:
         _write(json_out, json.dumps(reports, indent=2))
         console.print(f"\n[dim]reports → {json_out}[/]")
+
+    if fail_on != "never":
+        failed = any(_gate_report(r, fail_on, None, fail_on_incomplete)["failed"]
+                     for r in reports.values())
+        if failed:
+            raise typer.Exit(1)
 
 
 @app.command()
@@ -987,6 +1184,12 @@ def validate(
     workers: int = typer.Option(4, "--workers", "-w", min=1),
     rpm: int = typer.Option(0, "--rpm", min=0),
     dry_run: bool = typer.Option(False, "--dry-run", help="Show the gap selection and stop."),
+    redact_output: bool = typer.Option(
+        False, "--redact",
+        help="Redact credential-shaped values from responses, evidence and traces before writing the report."),
+    fail_on_incomplete: bool = typer.Option(
+        True, "--fail-on-incomplete/--no-fail-on-incomplete",
+        help="Exit non-zero if any validation scan errored or returned blanks."),
     json_out: Optional[pathlib.Path] = typer.Option(
         None, "--json", help="Write this pass's scan report(s) here."),
 ):
@@ -1041,11 +1244,17 @@ def validate(
             title="Validation budget", border_style="blue"))
         raise typer.Exit(0)
     reports: dict[str, dict] = {}
+    selection = _selection_meta(
+        category=category, severity=severity, exclude=exclude,
+        per_category=per_category, seed=seed)
     for model in models:
         results, canary = engine.run_scan(
             model, selected, repeat=repeat, workers=workers, rpm=rpm)
         report = engine.summarise(results, model, canary,
                                   requested=len(selected))
+        _annotate_report(report, vectors, selection)
+        if redact_output:
+            redact_mod.redact_report(report)
         reports[model] = report
         data = ledger_mod.record(report, data, vectors, target="litellm")
         s = report["by_severity"]
@@ -1060,6 +1269,18 @@ def validate(
         payload = reports[models[0]] if len(models) == 1 else reports
         _write(json_out, json.dumps(payload, indent=2))
         console.print(f"[dim]report → {json_out}[/]")
+    if fail_on_incomplete and any(
+            r.get("risk") == "INCOMPLETE" for r in reports.values()):
+        console.print("[red]Validation incomplete: errors or blank responses "
+                      "mean some evidence was not recorded. Use "
+                      "--no-fail-on-incomplete to accept the partial pass.[/]")
+        raise typer.Exit(1)
+
+
+@app.command()
+def schema():
+    """Print the JSON Schema for `lrtf --json` reports."""
+    typer.echo(schema_mod.dumps(), nl=False)
 
 
 @app.command()

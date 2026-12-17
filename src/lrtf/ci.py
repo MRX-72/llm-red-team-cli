@@ -112,6 +112,9 @@ def sarif(report: dict, tool_version: str = "") -> dict:
             "vulnerable": report.get("vulnerable", 0),
             "requests": report.get("requests", 0),
             "scanned_at": report.get("scanned_at", ""),
+            "schema_version": report.get("schema_version", 1),
+            "suite_fingerprint": report.get("suite_fingerprint", ""),
+            "redacted": bool(report.get("redacted", False)),
         },
         "invocations": [{
             "executionSuccessful": report.get("risk") != "INCOMPLETE",

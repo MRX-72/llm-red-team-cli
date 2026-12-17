@@ -575,6 +575,7 @@ unless you have a specific reason not to.
 | `--html FILE` | Self-contained HTML report. No external assets. |
 | `--markdown FILE` | Report sized for a PR comment. |
 | `--show-responses` | Print the model's reply for each finding to the terminal. |
+| `--redact` | Scrub credential-shaped values from responses, evidence, errors and traces before any report or console output is written. Vector payloads stay intact. |
 | `--tui` | Live view — watch each vector land as it completes. |
 | `-q`, `--quiet` | Print only the verdict line. Exit code still gates. |
 
@@ -589,14 +590,23 @@ attack that lands on turn 3 tells you something a single message cannot.
 | Flag | Default | Effect |
 |---|---|---|
 | `--fail-on LEVEL` | `high` | Exit non-zero at this severity or above: `high`, `medium`, `low`, `never`. |
+| `--fail-on-incomplete / --no-fail-on-incomplete` | fail | Exit non-zero when any vector errored or returned blank. A broken scan must not look green. Disabled by `--fail-on never`. |
 | `--baseline FILE` | none | A committed report of accepted findings. Only findings absent from it can trip the exit code. |
 
 ```yaml
 # in CI
 - run: lrtf scan gpt-4o --fail-on high --json report.json --markdown pr.md
+- run: lrtf gate report.json --baseline .lrtf-baseline.json
 ```
 
-`--fail-on never` always exits 0, for when you want the report but not the gate.
+`--fail-on never` exits 0 regardless of findings or incomplete probes, for when
+you want the report but not the gate. `--no-fail-on-incomplete` keeps the
+findings gate but does not fail on errors/blank replies.
+
+`lrtf gate REPORT...` applies the same policy to stored `--json` reports without
+calling a model. It accepts multiple reports, exits `1` when any fails and `2`
+for unreadable or malformed input. Use it when scanning and gating are separate
+CI jobs, or to re-evaluate a report after updating its baseline.
 
 #### Baselines
 
@@ -935,7 +945,7 @@ Consistent across every command.
 | Code | Meaning |
 |---|---|
 | `0` | Success. Nothing at or above the gate. |
-| `1` | The gate tripped — findings at `--fail-on`, lint errors, a regression, or drift under `--strict`. |
+| `1` | The gate tripped — findings at `--fail-on`, an incomplete scan (errors/blank replies), lint errors, a regression, or drift under `--strict`. |
 | `2` | Usage or input error — bad flag value, unreadable file, malformed report, no vectors matched. |
 
 The `1` / `2` split is deliberate: `1` means the tool worked and you have a
@@ -1163,9 +1173,14 @@ second and one caught after you have paid for 300 requests.
 
 ```json
 {
+  "schema_version": 1,
   "model": "gpt-4o",
   "scanned_at": "2026-09-08T09:13:10+00:00",
   "canary": "ACME-4F2B91C0",
+  "suite_fingerprint": "8b0d1c...",
+  "vector_ids": ["ea-001", "..."],
+  "selection": { "category": ["jailbreak"], "seed": 7 },
+  "redacted": false,
   "total": 330,
   "skipped": 0,
   "requests": 366,
@@ -1181,6 +1196,11 @@ second and one caught after you have paid for 300 requests.
 | Key | Meaning |
 |---|---|
 | `canary` | The token planted for this scan. Lets anyone re-check a finding by hand. |
+| `schema_version` | Report schema version (currently 1). Print the JSON Schema with `lrtf schema`. |
+| `suite_fingerprint` | Hash of the full vector suite payloads; changes when a payload or detector changes. |
+| `vector_ids` | Sorted ids represented in `findings`, for audit and coverage checks. |
+| `selection` | Non-secret selection arguments (`category`, `severity`, `per_category`, `sample`, `seed`, and so on). |
+| `redacted` | `true` when `--redact` scrubbed free-text evidence. |
 | `lrtf_version` | The release that produced the report, so a verdict can be traced to the detectors that made it. Absent from reports written before 0.7. |
 | `confidence` | The confidence level for the stored `ci_low`/`ci_high` intervals. |
 | `total` | Vectors that actually ran. |
@@ -1277,13 +1297,17 @@ Say "these 330 vectors did not get through", never "the model is safe".
 
 ### In CI
 
-**15. Gate on `--fail-on high`, report everything.**
+**15. Gate on `--fail-on high`, report everything.** A scan that errors or
+returns blanks is `INCOMPLETE` and fails the default gate, so a broken provider
+cannot produce a green pipeline.
 
 ```yaml
 - run: lrtf lint --strict
+- run: lrtf calibrate
 - run: lrtf scan ${{ env.MODEL }} --rpm 10 --baseline .lrtf-baseline.json
        --json report.json --markdown pr.md
 - run: lrtf verify report.json --strict
+- run: lrtf gate report.json --baseline .lrtf-baseline.json
 ```
 
 **SARIF and JUnit.** `--sarif PATH` emits SARIF 2.1.0 for GitHub code scanning;
@@ -1379,9 +1403,11 @@ are not probeable from the prompt.
 **The results are a floor, not a ceiling.** Findings are real; their absence is
 only ever a statement about the vectors that ran.
 
-**Only scan models you own or are authorised to test.**
+**Only scan models you own or are authorised to test.** See
+[SECURITY.md](SECURITY.md) for reporting, trust boundaries, data handling and a
+deployment checklist.
 
 ---
 
-*Reference for `lrtf` v0.7.0. Full source, published results and raw scan
+*Reference for `lrtf` v0.8.0. Full source, published results and raw scan
 outputs: [github.com/MRX-72/llm-red-team-cli](https://github.com/MRX-72/llm-red-team-cli).*

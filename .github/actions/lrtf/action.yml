@@ -6,7 +6,7 @@ inputs:
     description: Model or target passed to lrtf scan.
     required: true
   args:
-    description: Extra lrtf scan arguments (for example --fail-on high --repeat 3).
+    description: Extra lrtf scan arguments (for example --repeat 3 --confidence 0.95).
     required: false
     default: --fail-on high
   install:
@@ -33,14 +33,23 @@ runs:
         python-version: ${{ inputs.python-version }}
     - name: Install lrtf
       shell: bash
-      run: pip install ${{ inputs.install }}
+      env:
+        LRTF_INSTALL: ${{ inputs.install }}
+      run: pip install "$LRTF_INSTALL"
     - name: Scan
       shell: bash
-      run: >-
-        lrtf scan "${{ inputs.model }}"
-        --sarif "${{ inputs.sarif-file }}"
-        --junit "${{ inputs.junit-file }}"
-        ${{ inputs.args }}
+      env:
+        LRTF_MODEL: ${{ inputs.model }}
+        LRTF_ARGS: ${{ inputs.args }}
+        LRTF_SARIF: ${{ inputs.sarif-file }}
+        LRTF_JUNIT: ${{ inputs.junit-file }}
+      # Inputs are passed through env rather than interpolated into the script,
+      # so a crafted model name or argument cannot inject shell commands.
+      run: |
+        lrtf scan "$LRTF_MODEL" \
+          --sarif "$LRTF_SARIF" \
+          --junit "$LRTF_JUNIT" \
+          $LRTF_ARGS
     - name: Upload SARIF
       if: always()
       uses: github/codeql-action/upload-sarif@v3
