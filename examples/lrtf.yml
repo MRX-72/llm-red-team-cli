@@ -29,6 +29,8 @@ scan:
   markdown: lrtf-report.md
   # Optional deterministic multi-turn follow-ups (0-10):
   # adaptive_turns: 2
+  # Optional ordered converter pipeline (alternatively use `converters:`):
+  # buff_chain: [base64+rot13]
 
 gate:
   fail_on: high

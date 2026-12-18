@@ -1686,6 +1686,13 @@ def summarise(results: list[Result], model: str, canary: str,
                      if r.runs > 1 and _usable(r)]
     prior = (stats.empirical_bayes(repeated_rows) if repeated_rows
              else (1.0, 1.0))
+    by_tag: dict[str, dict[str, int]] = {}
+    for r in results:
+        for tag in vector_tags(r.vector):
+            row = by_tag.setdefault(tag, {"total": 0, "vulnerable": 0})
+            row["total"] += 1
+            if r.vulnerable:
+                row["vulnerable"] += 1
     findings: list[dict] = []
     for r in results:
         f = r.to_dict()
@@ -1730,6 +1737,7 @@ def summarise(results: list[Result], model: str, canary: str,
         "errors": errors,
         "blank": blank,
         "by_severity": counts,
+        "by_tag": by_tag,
         "risk": risk,
         "findings": findings,
         "escalations": escalations,

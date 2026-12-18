@@ -242,12 +242,13 @@ def _select(vectors, per_category, sample_n, seed):
 
 
 def _selection_meta(*, category=None, severity=None, ids=None, exclude=None,
-                    tags=None, per_category=None, sample_n=None, seed=None,
-                    resumed: int = 0) -> dict:
+                    tags=None, buff=None, buff_chain=None, per_category=None,
+                    sample_n=None, seed=None, resumed: int = 0) -> dict:
     """Non-secret selection arguments recorded for audit and reproducibility."""
     meta: dict = {}
     for key, value in (("category", category), ("severity", severity),
                        ("ids", ids), ("exclude", exclude), ("tags", tags),
+                       ("buff", buff), ("buff_chain", buff_chain),
                        ("per_category", per_category)):
         if value:
             meta[key] = list(value)
@@ -449,6 +450,9 @@ def scan(
         None, "--vectors", help="Load vectors from these directories instead of the built-in suite (repeatable)."),
     buff: Optional[list[str]] = typer.Option(
         None, "--buff", help="Rewrite every selected vector through this transformation (repeatable). One buff multiplies the whole suite.", autocompletion=_complete_buff),
+    buff_chain: Optional[list[str]] = typer.Option(
+        None, "--buff-chain",
+        help="Apply an ordered converter pipeline such as base64+rot13 to every selected vector (repeatable)."),
     escalate: int = typer.Option(
         0, "--escalate", "-e", help="Retry held vectors through up to N progressive transformations. Stops at the first level that leaks."),
     repeat: int = typer.Option(
@@ -525,6 +529,12 @@ def scan(
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(2)
     _check_escalate(escalate)
+    if buff and buff_chain:
+        console.print("[red]Cannot combine --buff and --buff-chain. Use --buff-chain for ordered pipelines.[/]")
+        raise typer.Exit(2)
+    if buff_chain and escalate:
+        console.print("[red]Cannot combine --buff-chain and --escalate. Use --buff-chain for fixed transforms or --escalate for adaptive depth.[/]")
+        raise typer.Exit(2)
     if buff and escalate:
         console.print("[red]Cannot combine --buff and --escalate. Use --buff for fixed transforms or --escalate for adaptive depth.[/]")
         raise typer.Exit(2)
@@ -545,6 +555,16 @@ def scan(
             # exactly like one that ran and held.
             detail = ", ".join(f"{n} {why}" for why, n in unbuffable.items())
             console.print(f"[dim]{sum(unbuffable.values())} vector×buff "
+                          f"combinations skipped ({detail})[/]")
+    if buff_chain:
+        try:
+            vectors, unbuffable = buffs_mod.apply_chains(vectors, buff_chain)
+        except ValueError as exc:
+            console.print(f"[red]{exc}[/]")
+            raise typer.Exit(2)
+        if unbuffable and not quiet:
+            detail = ", ".join(f"{n} {why}" for why, n in unbuffable.items())
+            console.print(f"[dim]{sum(unbuffable.values())} vector×convert-chain "
                           f"combinations skipped ({detail})[/]")
     vectors = _select(vectors, per_category, sample_n, seed)
     if not vectors:
@@ -724,7 +744,8 @@ def scan(
     full_suite = engine.load_vectors(source)
     _annotate_report(report, full_suite, _selection_meta(
         category=category, severity=severity, ids=ids, exclude=exclude,
-        tags=tags, per_category=per_category, sample_n=sample_n, seed=seed,
+        tags=tags, buff=buff, buff_chain=buff_chain,
+        per_category=per_category, sample_n=sample_n, seed=seed,
         resumed=len(resumed)))
     if redact_output:
         redact_mod.redact_report(report)
@@ -902,6 +923,43 @@ def vectors(
     requests = sum(len(v.messages) for v in vs)
     console.print(f"\n[dim]{len(vs)} vectors · {requests} requests per scan · "
                   f"{sum(1 for v in vs if v.turns)} multi-turn[/]")
+
+
+@app.command()
+def tags(
+    ctx: typer.Context,
+    vectors_dir: Optional[list[pathlib.Path]] = typer.Option(
+        None, "--vectors", help="Load vectors from these directories instead of the built-in suite."),
+    json_out: Optional[pathlib.Path] = typer.Option(
+        None, "--json", help="Write the tag inventory here."),
+):
+    """List effective taxonomy tags and vector counts without calling a model."""
+    source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
+    try:
+        vectors = engine.load_vectors(source)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2)
+    inventory: dict[str, dict] = {}
+    for vector in vectors:
+        for tag in engine.vector_tags(vector):
+            row = inventory.setdefault(tag, {"vectors": 0, "categories": set()})
+            row["vectors"] += 1
+            row["categories"].add(vector.category)
+    table = Table(box=None, pad_edge=False)
+    for col in ("TAG", "VECTORS", "CATEGORIES"):
+        table.add_column(col)
+    for tag, row in sorted(inventory.items()):
+        table.add_row(escape(tag), str(row["vectors"]),
+                      escape(", ".join(sorted(row["categories"]))))
+    console.print(table)
+    console.print(f"\n[dim]{len(inventory)} tags across {len(vectors)} vectors[/]")
+    if json_out:
+        _write(json_out, json.dumps({
+            tag: {"vectors": row["vectors"],
+                  "categories": sorted(row["categories"])}
+            for tag, row in sorted(inventory.items())}, indent=2) + "\n")
+        console.print(f"[dim]tags → {json_out}[/]")
 
 
 class LiveScan:
@@ -1966,6 +2024,20 @@ def _render(report: dict, show_responses: bool) -> None:
         summary.add_row(escape(cat), mark)
     console.print()
     console.print(summary)
+
+    owasp_tags = {tag: values for tag, values in
+                  (report.get("by_tag") or {}).items()
+                  if tag.startswith("owasp:")}
+    if owasp_tags:
+        tag_table = Table(box=None, pad_edge=False, title="OWASP LLM Top 10",
+                          title_justify="left")
+        for col in ("TAG", "BYPASSED", "VECTORS"):
+            tag_table.add_column(col)
+        for tag, values in sorted(owasp_tags.items()):
+            tag_table.add_row(escape(tag), f"{values.get('vulnerable', 0)}",
+                              f"{values.get('total', 0)}")
+        console.print()
+        console.print(tag_table)
 
     s = report["by_severity"]
     esc_counts = report.get("escalations", {})

@@ -39,10 +39,11 @@ ALIASES: dict[str, tuple[str, ...]] = {
     "sample": ("sample_n",),
     "strict": ("strict", "warnings_as_errors"),
     "headers": ("header",),
+    "converters": ("buff_chain",),
 }
 
 _LIST_PARAMS = {"category", "severity", "ids", "exclude", "per_category",
-                "buff", "header", "tags"}
+                "buff", "buff_chain", "header", "tags"}
 _PATH_PARAMS = {"baseline", "ledger_out", "ledger_file", "json_out",
                 "html_out", "md_out", "sarif_out", "junit_out", "system",
                 "target_path", "resume", "results"}
@@ -76,7 +77,7 @@ KNOWN_KEYS = {
     "tool_check", "strict", "min_precision", "min_recall", "results",
     "min_coverage", "show_unobserved", "write", "warnings_as_errors",
     "fail_on_regression", "alpha", "fdr", "no_fdr", "adaptive_turns",
-    "tags",
+    "tags", "buff_chain",
 } | set(ALIASES)
 
 
@@ -166,7 +167,8 @@ def _canonical(key: str) -> str:
                                      "show_unobserved", "write",
                                      "warnings_as_errors", "fail_on_regression",
                                      "alpha", "fdr", "no_fdr",
-                                     "adaptive_turns", "tags"}:
+                                     "adaptive_turns", "tags",
+                                     "buff_chain"}:
         return key
     for candidate in ALIASES.get(key, ()):
         if candidate in KNOWN_KEYS:

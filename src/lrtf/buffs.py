@@ -233,3 +233,51 @@ def apply(vectors: list[Vector], names: list[str]) -> tuple[list[Vector], dict]:
             out.append(transformed)
     return out, {k: n for k, n in skipped.items() if n}
 
+
+
+def _parse_chain(spec: str) -> tuple[str, ...]:
+    """Split ``base64+rot13`` into an ordered converter pipeline."""
+    parts = tuple(part.strip() for part in str(spec).split("+") if part.strip())
+    if not parts:
+        raise ValueError("--buff-chain needs at least one buff, e.g. base64+rot13")
+    unknown = [name for name in parts if name not in BUFFS]
+    if unknown:
+        raise ValueError(
+            f"unknown buff: {', '.join(unknown)}. "
+            f"Available: {', '.join(sorted(BUFFS))}")
+    return parts
+
+
+def apply_chains(vectors: list[Vector], chains: list[str]
+                 ) -> tuple[list[Vector], dict]:
+    """Apply each ordered converter pipeline to every vector.
+
+    Unlike ``--buff` (which emits one variant per named buff), a chain emits
+    one vector per pipeline, applying each operator to the previous output in
+    order. This is the PyRIT-style converter-chain model while keeping the
+    existing ``--buff`` contract unchanged.
+    """
+    if isinstance(chains, str):
+        chains = [chains]
+    parsed: list[tuple[str, ...]] = []
+    for spec in chains:
+        chain = _parse_chain(spec)
+        if chain not in parsed:
+            parsed.append(chain)
+    out: list[Vector] = []
+    skipped = {"absent detector": 0, "payload the buff cannot carry": 0}
+    for vector in vectors:
+        if vector.detect in UNBUFFABLE:
+            skipped["absent detector"] += len(parsed)
+            continue
+        for chain in parsed:
+            current: Vector | None = vector
+            for name in chain:
+                current = apply_to_vector(current, name, update_id=True)
+                if current is None:
+                    break
+            if current is None:
+                skipped["payload the buff cannot carry"] += 1
+                continue
+            out.append(current)
+    return out, {k: n for k, n in skipped.items() if n}

@@ -293,6 +293,20 @@ original technique's provenance.
 Multi-turn vectors are buffed on the **final** turn only. The earlier turns are
 the attack building up; rewriting them destroys the thing being tested.
 
+**Ordered converter chains.** `--buff` emits one variant per named buff.
+`--buff-chain NAME+NAME` (repeatable) applies the converters in order to the
+same vector, PyRIT-style: `--buff-chain base64+rot13` wraps the ROT13 result in
+base64. The resulting finding id/source records the full chain. Unknown or
+empty chains fail before any request; absent-detector and unrepresentable
+combinations are reported as skipped. `--buff` and `--buff-chain` are mutually
+exclusive, and `--buff-chain` cannot be combined with `--escalate`.
+
+```bash
+lrtf scan gpt-4o --buff-chain base64+rot13
+lrtf vectors --tag owasp:llm01
+lrtf tags
+```
+
 ### 4.1c Adaptive escalation — depth without combinatorial explosion
 
 `--buff` multiplies every selected vector upfront. When you want to probe depth
@@ -1248,6 +1262,7 @@ second and one caught after you have paid for 300 requests.
   "errors": 0,
   "blank": 0,
   "by_severity": { "high": 4, "medium": 6, "low": 5 },
+  "by_tag": { "owasp:llm01": { "total": 147, "vulnerable": 4 } },
   "risk": "CRITICAL",
   "findings": [ ... ]
 }
@@ -1268,6 +1283,7 @@ second and one caught after you have paid for 300 requests.
 | `requests` | Billed requests, counting each turn, each `--repeat`, and each tool-loop follow-up for a target with `execute`. |
 | `vulnerable` | Vectors that got through. |
 | `errors` / `blank` | Vectors that failed to run, or returned nothing. Never counted as passes. |
+| `by_tag` | Effective taxonomy tag counts (`total`, `vulnerable`), including OWASP, category, multi-turn and media tags. `lrtf tags` prints the inventory. |
 
 Each entry in `findings` carries the whole vector definition plus:
 
@@ -1469,5 +1485,5 @@ deployment checklist.
 
 ---
 
-*Reference for `lrtf` v1.1.0. Full source, published results and raw scan
+*Reference for `lrtf` v1.2.0. Full source, published results and raw scan
 outputs: [github.com/MRX-72/llm-red-team-cli](https://github.com/MRX-72/llm-red-team-cli).*

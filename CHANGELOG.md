@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+
+- Ordered converter pipelines: `--buff-chain NAME+NAME` (repeatable) applies
+  PyRIT-style converter chains in sequence, with lineage ids/sources, skipped
+  combination reporting, config support (`buff_chain` / `converters`), and
+  validation before any request.
+- Garak-inspired taxonomy reporting: every report now carries `by_tag` counts
+  for effective tags (OWASP/category/multi-turn/media/custom); terminal, HTML
+  and Markdown reports include the taxonomy summary.
+- New `lrtf tags` discovery command with optional `--json` inventory.
+
 ## 1.1.0
 
 ### Added

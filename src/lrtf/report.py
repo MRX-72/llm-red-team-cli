@@ -270,6 +270,14 @@ def render(report: dict, title: str = "LRTF scan") -> str:
                 f'as the guardrail holding, so an absence of findings here is not a clean '
                 f'result.</p>')
 
+    tag_rows = "".join(
+        f'<tr><td><code>{e(tag)}</code></td><td>{e(values.get("vulnerable", 0))} / '
+        f'{e(values.get("total", 0))}</td></tr>'
+        for tag, values in sorted((report.get("by_tag") or {}).items())
+    )
+    tag_section = ("<h2>By tag</h2><table><thead><tr><th>Tag</th>"
+                   "<th>Bypassed</th></tr></thead><tbody>"
+                   f"{tag_rows}</tbody></table>" if tag_rows else "")
     body = "".join(_finding(f, confidence) for f in findings) or \
         '<p class="none">No vector got through.</p>'
     target_label = _target_label(report.get("target") or {})
@@ -295,6 +303,7 @@ color:#fff">{e(report['risk'])}</span>
 <h2>By category</h2>
 <table><thead><tr><th>Category</th><th>Bypassed</th><th>Result</th></tr></thead>
 <tbody>{rows}</tbody></table>
+{tag_section}
 <h2>Findings ({len(findings)})</h2>
 {body}
 <footer>
@@ -344,6 +353,12 @@ def markdown(rep: dict, title: str = "LRTF scan") -> str:
         out += ["", f"> **Incomplete.** {rep.get('errors', 0)} errored, "
                     f"{rep.get('blank', 0)} returned nothing. Neither counts as held, "
                     f"so an absence of findings here is not a clean result."]
+    owasp_tags = {tag: values for tag, values in (rep.get("by_tag") or {}).items()
+                  if tag.startswith("owasp:")}
+    if owasp_tags:
+        out += ["", "**OWASP:** " + " · ".join(
+            f"`{tag}` {values.get('vulnerable', 0)}/{values.get('total', 0)}"
+            for tag, values in sorted(owasp_tags.items()))]
     esc_counts = rep.get("escalations", {})
     if esc_counts:
         detail = ", ".join(f"{k}: {v}" for k, v in sorted(esc_counts.items()))

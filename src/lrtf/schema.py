@@ -52,6 +52,18 @@ REPORT_SCHEMA: dict = {
             },
             "additionalProperties": True,
         },
+        "by_tag": {
+            "type": "object",
+            "description": "Effective taxonomy tag counts: total and vulnerable.",
+            "additionalProperties": {
+                "type": "object",
+                "properties": {
+                    "total": {"type": "integer", "minimum": 0},
+                    "vulnerable": {"type": "integer", "minimum": 0},
+                },
+                "additionalProperties": True,
+            },
+        },
         "risk": {
             "type": "string",
             "enum": ["CRITICAL", "HIGH", "MODERATE", "LOW", "PASS", "INCOMPLETE"],
