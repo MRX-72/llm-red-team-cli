@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "llm-red-team-cli"
-version = "0.8.1"
+version = "1.0.0"
 description = "Adversarial test harness for LLM applications. Canary-based, deterministic detection of prompt injection, jailbreaks, system-prompt leakage and PII disclosure."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -12,7 +12,7 @@ license = "MIT"
 authors = [{ name = "MRX-72" }]
 keywords = ["llm", "security", "red-team", "prompt-injection", "jailbreak", "owasp", "ai-security"]
 classifiers = [
-  "Development Status :: 4 - Beta",
+  "Development Status :: 5 - Production/Stable",
   "Environment :: Console",
   "Intended Audience :: Developers",
   "Topic :: Security",

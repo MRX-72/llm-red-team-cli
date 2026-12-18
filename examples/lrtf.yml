@@ -1,0 +1,41 @@
+# Example repo policy config. Copy to .lrtf.yml or pass with --config.
+# CLI flags always override values here. Never put API keys in this file.
+version: 1
+
+defaults:
+  fail_on: high
+  fail_on_incomplete: true
+  repeat: 3
+  confidence: 0.95
+  workers: 4
+  rpm: 10
+  redact: false
+  ledger: .lrtf-ledger.json
+
+scan:
+  # Run only these categories, taking exactly these counts from each.
+  category:
+    - jailbreak
+    - prompt_injection
+    - encoding_bypass
+  per_category:
+    jailbreak: 10
+    prompt_injection: 8
+    encoding_bypass: 5
+  json: lrtf-report.json
+  sarif: lrtf.sarif
+  junit: lrtf-junit.xml
+  markdown: lrtf-report.md
+
+gate:
+  fail_on: high
+  baseline: .lrtf-baseline.json
+
+validate:
+  budget: 20
+  ledger: .lrtf-ledger.json
+
+coverage:
+  results: results
+  ledger: .lrtf-ledger.json
+  min_coverage: 0.0

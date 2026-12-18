@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.0.0
+
+### Added
+
+- First-class repo policy config: `.lrtf.yml` / `.lrtf.yaml` (nearest parent),
+  `LRTF_CONFIG`, or global `--config/-C FILE`. Config `defaults` apply where
+  supported, command sections override them, and explicit CLI flags always win.
+  Relative paths resolve against the config file; config values are type- and
+  range-checked; secret fields are rejected. `lrtf config` prints the active
+  parsed config and `examples/lrtf.yml` is a ready starting point.
+- Tag-driven release workflow using PyPI trusted publishing after building and
+  verifying the wheel/sdist version.
+
+### Changed
+
+- Version promoted to `1.0.0` / Production/Stable.
+
 ## 0.8.1
 
 ### Fixed

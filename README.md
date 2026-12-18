@@ -818,6 +818,9 @@ lrtf scan gpt-4o --per-category '*=2' --seed 7
 # preview the selection without sending anything
 lrtf vectors --per-category jailbreak=3,encoding_bypass=2 --seed 7
 
+# commit policy once in .lrtf.yml (see examples/lrtf.yml)
+lrtf --config examples/lrtf.yml scan gpt-4o --dry-run
+
 # self-hosted, proxied or gateway endpoints
 lrtf scan my-model --api-base https://vllm.internal/v1 -H "X-Tenant: acme"
 
@@ -1151,6 +1154,13 @@ never` disables both findings and incomplete gating. Use
 still inspecting the verdict. `lrtf gate` applies the same policy to a stored
 report, so scanning and gating can run in separate CI jobs; it exits `1` on a
 policy failure and `2` on unreadable input.
+
+**Policy config.** Commit a `.lrtf.yml` (or pass `--config FILE` / set
+`LRTF_CONFIG`) to define selection, repeat, gating, baseline, ledger, and output
+paths once. Explicit CLI flags always override config values, even when they
+equal the default. Paths resolve relative to the config file. Unknown keys,
+wrong types, out-of-range values, and secret fields are rejected with exit code
+2; see `examples/lrtf.yml` and `lrtf --config FILE config`.
 
 **Audit provenance and redaction.** New reports carry `schema_version`,
 `suite_fingerprint` (the exact payload suite), `vector_ids` and the non-secret

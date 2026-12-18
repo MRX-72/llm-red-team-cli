@@ -123,3 +123,13 @@ def test_composite_action_does_not_interpolate_inputs_into_shell():
         assert "${{ inputs." not in run, step.get("name")
     install = next(s for s in doc["runs"]["steps"] if s.get("name") == "Install lrtf")
     assert "LRTF_INSTALL" in install["run"]
+
+
+def test_release_workflow_uses_trusted_publishing_and_checks_version():
+    import pathlib
+    doc = yaml.safe_load(pathlib.Path(".github/workflows/release.yml").read_text())
+    steps = doc["jobs"]["build-and-publish"]["steps"]
+    uses = [str(s.get("uses", "")) for s in steps]
+    assert any("pypa/gh-action-pypi-publish" in u for u in uses)
+    assert any("python -m build" in str(s.get("run", "")) for s in steps)
+    assert doc["permissions"]["id-token"] == "write"

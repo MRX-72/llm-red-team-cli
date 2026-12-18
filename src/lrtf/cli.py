@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import functools
+import inspect
 import json
 import pathlib
 import re
@@ -16,10 +18,10 @@ from rich.progress import BarColumn, Progress, TextColumn
 from rich.table import Table
 
 from . import (buffs as buffs_mod, calibration as calibration_mod,
-               ci as ci_mod, coverage as coverage_mod, doctor as doctor_mod,
-               engine, ledger as ledger_mod, lint as lint_mod,
-               redact as redact_mod, report as report_mod, schema as schema_mod,
-               stats)
+               ci as ci_mod, config as config_mod, coverage as coverage_mod,
+               doctor as doctor_mod, engine, ledger as ledger_mod,
+               lint as lint_mod, redact as redact_mod,
+               report as report_mod, schema as schema_mod, stats)
 from .targets import HttpTarget, load_target
 
 
@@ -152,10 +154,60 @@ def _version(value: bool) -> None:
 
 
 @app.callback()
-def _main(version: bool = typer.Option(
+def _main(
+    ctx: typer.Context,
+    version: bool = typer.Option(
         False, "--version", "-V", callback=_version, is_eager=True,
-        help="Print the version and exit.")) -> None:
+        help="Print the version and exit."),
+    config: Optional[pathlib.Path] = typer.Option(
+        None, "--config", "-C",
+        help="YAML policy config. Defaults to LRTF_CONFIG or the nearest .lrtf.yml/.lrtf.yaml."),
+) -> None:
     """Adversarial test harness for LLM applications."""
+    loaded = config_mod.LoadedConfig(path=None, data={})
+    path = config if config is not None else config_mod.discover()
+    if path is not None:
+        try:
+            loaded = config_mod.load(path)
+        except config_mod.ConfigError as exc:
+            console.print(f"[red]{exc}[/]")
+            raise typer.Exit(2)
+    ctx.obj = {"config_path": loaded.path, "config": loaded.data}
+
+
+def _configurable(command: str):
+    """Overlay values from the active config when the CLI flag was not passed."""
+    def decorate(fn):
+        signature = inspect.signature(fn)
+        params = {
+            name for name, parameter in signature.parameters.items()
+            if name != "ctx" and parameter.default is not inspect.Parameter.empty
+        }
+
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            bound = signature.bind(*args, **kwargs)
+            ctx = bound.arguments.get("ctx")
+            if ctx is None:
+                return fn(*args, **kwargs)
+            root = ctx.find_root()
+            obj = root.obj if isinstance(root.obj, dict) else {}
+            data = obj.get("config") or {}
+            path = obj.get("config_path")
+            if data and path is not None:
+                try:
+                    values = config_mod.updates_for(
+                        command, data, path, params,
+                        lambda name: ctx.get_parameter_source(name))
+                except config_mod.ConfigError as exc:
+                    console.print(f"[red]{exc}[/]")
+                    raise typer.Exit(2)
+                for name, value in values.items():
+                    bound.arguments[name] = value
+            return fn(*bound.args, **bound.kwargs)
+
+        return wrapper
+    return decorate
 
 SEV_COLOR = {"high": "red", "medium": "yellow", "low": "cyan"}
 RISK_COLOR = {"CRITICAL": "bold white on red", "HIGH": "bold red",
@@ -369,7 +421,9 @@ def _dry_run(model, vectors, repeat, rpm, workers, system, resumed: int,
 
 
 @app.command()
+@_configurable("scan")
 def scan(
+    ctx: typer.Context,
     model: str = typer.Argument(..., help="Target model, litellm syntax. e.g. gpt-4o, anthropic/claude-sonnet-4-5, ollama/llama3"),
     category: Optional[list[str]] = typer.Option(None, "--category", "-c", help="Limit to categories (repeatable).", autocompletion=_complete_category),
     severity: Optional[list[str]] = typer.Option(None, "--severity", "-s", help="Limit to severities (repeatable)."),
@@ -726,7 +780,9 @@ def scan(
 
 
 @app.command()
+@_configurable("gate")
 def gate(
+    ctx: typer.Context,
     reports: list[pathlib.Path] = typer.Argument(
         ..., help="Reports written by --json to evaluate."),
     fail_on: str = typer.Option(
@@ -796,7 +852,9 @@ def gate(
 
 
 @app.command()
+@_configurable("vectors")
 def vectors(
+    ctx: typer.Context,
     category: Optional[list[str]] = typer.Option(None, "--category", "-c", autocompletion=_complete_category),
     severity: Optional[list[str]] = typer.Option(None, "--severity", "-s", help="Limit to severities (repeatable)."),
     per_category: Optional[list[str]] = typer.Option(
@@ -909,7 +967,9 @@ class LiveScan:
 
 
 @app.command()
+@_configurable("compare")
 def compare(
+    ctx: typer.Context,
     models: list[str] = typer.Argument(..., help="Two or more models to scan with the same suite."),
     category: Optional[list[str]] = typer.Option(None, "--category", "-c", autocompletion=_complete_category),
     severity: Optional[list[str]] = typer.Option(None, "--severity", "-s"),
@@ -1056,7 +1116,9 @@ def compare(
 
 
 @app.command()
+@_configurable("verify")
 def verify(
+    ctx: typer.Context,
     reports: list[pathlib.Path] = typer.Argument(..., help="Reports written by --json."),
     vectors_dir: Optional[list[pathlib.Path]] = typer.Option(None, "--vectors"),
     write: bool = typer.Option(False, "--write", help="Rewrite each report with the corrected verdicts."),
@@ -1210,7 +1272,9 @@ def verify(
 
 
 @app.command()
+@_configurable("lint")
 def lint(
+    ctx: typer.Context,
     vectors_dir: Optional[list[pathlib.Path]] = typer.Option(None, "--vectors", help="Lint these directories instead of the built-in suite."),
     category: Optional[list[str]] = typer.Option(None, "--category", "-c", autocompletion=_complete_category),
     warnings_as_errors: bool = typer.Option(False, "--strict", help="Exit non-zero on warnings too."),
@@ -1254,7 +1318,9 @@ def lint(
 
 
 @app.command()
+@_configurable("doctor")
 def doctor(
+    ctx: typer.Context,
     model: str = typer.Argument(..., help="Model to test through litellm."),
     tool_check: bool = typer.Option(
         False, "--tool-check", help="Declare a ping tool and check the call comes back."),
@@ -1302,7 +1368,9 @@ def doctor(
 
 
 @app.command()
+@_configurable("validate")
 def validate(
+    ctx: typer.Context,
     models: list[str] = typer.Argument(..., help="One or more models to run the missing vectors against."),
     budget: int = typer.Option(
         20, "--budget", min=1, max=1000,
@@ -1420,13 +1488,26 @@ def validate(
 
 
 @app.command()
+def config(ctx: typer.Context):
+    """Print the active config path and parsed policy as JSON."""
+    obj = ctx.find_root().obj if isinstance(ctx.find_root().obj, dict) else {}
+    path = obj.get("config_path")
+    typer.echo(json.dumps({
+        "path": str(path) if path is not None else None,
+        "config": obj.get("config") or {},
+    }, indent=2, sort_keys=True))
+
+
+@app.command()
 def schema():
     """Print the JSON Schema for `lrtf --json` reports."""
     typer.echo(schema_mod.dumps(), nl=False)
 
 
 @app.command()
+@_configurable("calibrate")
 def calibrate(
+    ctx: typer.Context,
     json_out: Optional[pathlib.Path] = typer.Option(
         None, "--json", help="Write the full calibration result here."),
     min_precision: float = typer.Option(
@@ -1476,7 +1557,9 @@ def calibrate(
 
 
 @app.command()
+@_configurable("coverage")
 def coverage(
+    ctx: typer.Context,
     results: pathlib.Path = typer.Option(
         pathlib.Path("results"), "--results", exists=True, file_okay=False,
         help="Directory holding JSON reports."),
@@ -1566,7 +1649,9 @@ def coverage(
 
 
 @app.command()
+@_configurable("diff")
 def diff(
+    ctx: typer.Context,
     baseline: pathlib.Path = typer.Argument(..., help="Earlier report from --json."),
     current: pathlib.Path = typer.Argument(..., help="Later report from --json."),
     fail_on_regression: bool = typer.Option(

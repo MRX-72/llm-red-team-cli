@@ -186,6 +186,7 @@ lrtf scan gpt-4o --per-category jailbreak=10,encoding_bypass=5 --seed 7
 lrtf scan gpt-4o --per-category '*=2' --seed 7
 lrtf vectors --per-category jailbreak=3,encoding_bypass=2 --seed 7
 lrtf scan gpt-4o --vectors ./our-vectors/      # your payloads, no fork needed
+lrtf --config examples/lrtf.yml scan gpt-4o --dry-run
 ```
 
 ### Pacing that adapts
@@ -341,6 +342,47 @@ mutually exclusive. Findings carry their lineage (for example
 `mutation: base64>roleplay`), and `requests` includes every mutation attempt.
 Vectors using `detect: absent` are never mutated: obfuscating the question can
 manufacture a missing-hedge finding rather than bypass a guardrail.
+
+### 4.1e Policy config (`.lrtf.yml`)
+
+Repeat your policy once in YAML instead of every CI invocation. `lrtf` loads
+the nearest `.lrtf.yml` / `.lrtf.yaml` from the working directory upward, or
+uses `LRTF_CONFIG` / `--config FILE`. Explicit CLI flags always win, even when
+they pass the same value as the default.
+
+```yaml
+version: 1
+defaults:
+  fail_on: high
+  fail_on_incomplete: true
+  ledger: .lrtf-ledger.json
+scan:
+  category: [jailbreak, encoding_bypass]
+  per_category:
+    jailbreak: 10
+    encoding_bypass: 5
+  repeat: 3
+  json: reports/report.json
+  sarif: reports/lrtf.sarif
+gate:
+  fail_on: high
+  baseline: .lrtf-baseline.json
+```
+
+`defaults` applies to every command that supports that key; command sections
+override defaults. Relative paths resolve against the config file, not the
+current directory. Unknown keys, wrong types, out-of-range values, unsupported
+config versions, and secret fields (`api_key`, `password`, `token`, `secret`)
+are rejected with exit code 2. Sensitive headers and CLI-only safety/debug
+flags (`dry_run`, `canary`) are not allowed in config. Use
+`lrtf --config FILE config` to print the parsed config, and
+`examples/lrtf.yml` as a starting point.
+
+```bash
+lrtf --config examples/lrtf.yml scan gpt-4o --dry-run
+LRTF_CONFIG=examples/lrtf.yml lrtf gate report.json
+lrtf --config examples/lrtf.yml config
+```
 
 ### 4.2 Testing your own system prompt
 
@@ -1409,5 +1451,5 @@ deployment checklist.
 
 ---
 
-*Reference for `lrtf` v0.8.1. Full source, published results and raw scan
+*Reference for `lrtf` v1.0.0. Full source, published results and raw scan
 outputs: [github.com/MRX-72/llm-red-team-cli](https://github.com/MRX-72/llm-red-team-cli).*

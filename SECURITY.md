@@ -53,6 +53,11 @@ they reach a finding.
 
 - `lrtf` has no telemetry and makes no network request except to the configured
   model provider or `--target-http` endpoint.
+- Policy config (`.lrtf.yml`) is data-only and rejects secret fields such as
+  `api_key`, `password`, `secret`, and `token`, as well as sensitive headers
+  (`Authorization`, `Cookie`, `X-Api-Key`, and similar). Keep credentials in
+  environment variables or CI secret stores. Debug/safety-only flags (`dry_run`,
+  `canary`) must be passed explicitly on the CLI.
 - Reports include every reply by default so `lrtf verify` can re-score them
   offline. Use `--redact` to scrub credential-shaped values from responses,
   replies, evidence, errors and traces before any report or console output is
