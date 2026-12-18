@@ -440,3 +440,22 @@ def test_no_trace_keeps_the_scanned_target_metadata(tmp_path):
     data = json.loads(out.read_text())
     assert data["target"] == {"kind": "callable", "model": "app-label",
                               "name": "my-app"}
+
+
+def test_validate_and_compare_forward_timeout(tmp_path, monkeypatch):
+    seen = []
+
+    def fake(model, vectors, **kw):
+        seen.append(kw)
+        return [engine.Result(v, False, "held") for v in vectors], "ACME-0"
+
+    monkeypatch.setattr(engine, "run_scan", fake)
+    r = runner.invoke(app, ["validate", "m", "--budget", "1", "--timeout", "45",
+                            "--ledger", str(tmp_path / "l.json")])
+    assert r.exit_code == 0, r.output
+    r = runner.invoke(app, ["compare", "m1", "m2", "--id", "jb-003",
+                            "--timeout", "45"])
+    assert r.exit_code == 0, r.output
+    assert seen and all(kw.get("timeout") == 45 for kw in seen)
+    bad = runner.invoke(app, ["compare", "m1", "m2", "--timeout", "0"])
+    assert bad.exit_code == 2

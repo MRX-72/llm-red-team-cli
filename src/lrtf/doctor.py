@@ -65,7 +65,10 @@ def check(model: str, tool_check: bool = False, timeout: float | None = None,
             prompt,
             tools=tools,
             temperature=0,
-            max_tokens=32,
+            # Reasoning models (e.g. Groq gpt-oss) can spend a tiny budget
+            # entirely on hidden reasoning and return an empty visible reply;
+            # 512 tokens keeps the one-shot conformance check meaningful.
+            max_tokens=512,
             timeout=timeout,
             **kw,
         )

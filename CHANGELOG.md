@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.1
+
+### Fixed
+
+- `lrtf doctor` now allows a 512-token completion budget, so reasoning models
+  such as Groq `openai/gpt-oss-20b` do not spend the entire 32-token check on
+  hidden reasoning and return an empty visible reply.
+- `lrtf compare` and `lrtf validate` accept `--timeout` and forward it to live
+  scans; the config schema already supports the setting.
+
 ## 1.0.0
 
 ### Added

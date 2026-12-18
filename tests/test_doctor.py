@@ -97,3 +97,15 @@ def test_doctor_cli_strict_fails_on_a_warning(monkeypatch):
     monkeypatch.setattr(engine, "probe_turn", _probe(Turn(text="OK")))
     assert runner.invoke(app, ["doctor", "m"]).exit_code == 0
     assert runner.invoke(app, ["doctor", "m", "--strict"]).exit_code == 1
+
+
+def test_doctor_budget_leaves_room_for_reasoning_models(monkeypatch):
+    seen = {}
+
+    def fake(*a, **k):
+        seen.update(k)
+        return Turn(text="OK", usage={"total_tokens": 2})
+
+    monkeypatch.setattr(engine, "probe_turn", fake)
+    doctor.check("m")
+    assert seen["max_tokens"] >= 256

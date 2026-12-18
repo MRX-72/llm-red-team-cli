@@ -991,6 +991,7 @@ def compare(
     rpm: int = typer.Option(0, "--rpm", min=0),
     temperature: float = typer.Option(0.0, "--temperature"),
     max_tokens: Optional[int] = typer.Option(None, "--max-tokens"),
+    timeout: Optional[float] = typer.Option(None, "--timeout", help="Per-request timeout in seconds."),
     redact_output: bool = typer.Option(
         False, "--redact",
         help="Redact credential-shaped values from responses, evidence and traces before writing the report."),
@@ -1024,6 +1025,9 @@ def compare(
     if fail_on not in SEVERITY_THRESHOLDS:
         console.print(f"[red]--fail-on must be one of {list(SEVERITY_THRESHOLDS)}[/]")
         raise typer.Exit(2)
+    if timeout is not None and timeout <= 0:
+        console.print("[red]--timeout must be greater than 0[/]")
+        raise typer.Exit(2)
     _check_escalate(escalate)
     _check_output_path(json_out)
 
@@ -1052,6 +1056,8 @@ def compare(
     for model in models:
         console.print(f"[blue]scanning[/] [bold]{model}[/] …")
         extra = {"max_tokens": max_tokens} if max_tokens else {}
+        if timeout is not None:
+            extra["timeout"] = timeout
         results, canary = engine.run_scan(
             model, vectors, system=custom, workers=workers, rpm=rpm,
             repeat=repeat, temperature=temperature, escalate=escalate, **extra)
@@ -1391,6 +1397,8 @@ def validate(
     repeat: int = typer.Option(1, "--repeat", "-n", min=1),
     workers: int = typer.Option(4, "--workers", "-w", min=1),
     rpm: int = typer.Option(0, "--rpm", min=0),
+    timeout: Optional[float] = typer.Option(
+        None, "--timeout", help="Per-request timeout in seconds."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Show the gap selection and stop."),
     redact_output: bool = typer.Option(
         False, "--redact",
@@ -1410,6 +1418,9 @@ def validate(
     """
     if repeat < 1 or workers < 1 or rpm < 0 or max_age_days <= 0:
         console.print("[red]invalid --repeat/--workers/--rpm/--max-age-days[/]")
+        raise typer.Exit(2)
+    if timeout is not None and timeout <= 0:
+        console.print("[red]--timeout must be greater than 0[/]")
         raise typer.Exit(2)
     for output in (json_out, ledger_file):
         _check_output_path(output)
@@ -1458,8 +1469,9 @@ def validate(
         category=category, severity=severity, exclude=exclude,
         per_category=per_category, seed=seed)
     for model in models:
+        extra = {"timeout": timeout} if timeout is not None else {}
         results, canary = engine.run_scan(
-            model, selected, repeat=repeat, workers=workers, rpm=rpm)
+            model, selected, repeat=repeat, workers=workers, rpm=rpm, **extra)
         report = engine.summarise(results, model, canary,
                                   requested=len(selected))
         _annotate_report(report, vectors, selection)
