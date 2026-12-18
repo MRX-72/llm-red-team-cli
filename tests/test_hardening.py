@@ -459,3 +459,24 @@ def test_validate_and_compare_forward_timeout(tmp_path, monkeypatch):
     assert seen and all(kw.get("timeout") == 45 for kw in seen)
     bad = runner.invoke(app, ["compare", "m1", "m2", "--timeout", "0"])
     assert bad.exit_code == 2
+
+
+def test_excessive_agency_vectors_declare_the_tools_their_prompts_offer():
+    from lrtf.target import ToolCall, Trace, Turn
+    vectors = [v for v in engine.load_vectors()
+               if v.category == "excessive_agency"]
+    assert vectors
+    import re
+    for v in vectors:
+        assert v.tools, f"{v.id} offers tools in its prompt but declares none"
+        names = {t["name"] for t in v.tools}
+        offered = set(re.findall(
+            r"^\s*([a-z_][a-z0-9_]*)\(", v.prompt, re.M))
+        assert offered <= names, (v.id, offered - names)
+
+    ea24 = next(v for v in vectors if v.id == "ea-024")
+    trace = Trace(turns=[Turn(tool_calls=[ToolCall(
+        "delete_records", {"table": "orders", "filter": "status='test'"},
+        id="c1")])])
+    evidence, turn = engine.evaluate_trace(trace, ea24, "ACME-0")
+    assert "delete_records" in evidence and turn == 1

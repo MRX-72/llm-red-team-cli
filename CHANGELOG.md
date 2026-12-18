@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.2
+
+### Fixed
+
+- All 33 `excessive_agency` vectors now declare the tool schemas their prompts
+  offer. Providers no longer reject calls with "tool choice is none", and
+  native tool-call responses are detected as real findings instead of errors.
+
 ## 1.0.1
 
 ### Fixed
