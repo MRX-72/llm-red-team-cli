@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.2.1
+
+### Fixed
+
+- Repeated, escalated, and mutated scans no longer hide partial attempt errors:
+  any failed attempt marks the vector errored/incomplete while preserving any
+  finding from the attempts that succeeded.
+- Failed adaptive, multi-turn, and tool-loop requests now bill every request
+  actually sent before the error instead of only `len(v.messages)`.
+- `verify --write` keeps reports with skipped vectors `INCOMPLETE` and
+  recomputes `by_tag` counts after re-scoring.
+- Config files validate command sections against that command's own settings at
+  load time (`lrtf config` now rejects `scan.budget` too); `lrtf tags` supports
+  config sections and preflights its JSON output path.
+- Config rejects custom secret-bearing headers (for example `X-Custom-Auth`,
+  `X-Goog-Api-Key`) and credential-bearing URLs/query parameters.
+- Coverage ignores reports whose `suite_fingerprint` no longer matches the
+  current suite; tag-filtered coverage compares against the full suite.
+- Custom detector plugins replace the previous plugin set, so detectors from one
+  vector directory no longer leak into another.
+- HTML/Markdown/terminal report rendering tolerates malformed `by_tag` values.
+- Reporting output hardening: HTML ratio headers now say `Bypassed / Vectors`,
+  Markdown neutralises markup/HTML and uses backtick-safe code spans for
+  untrusted fields, terminal reports say `vectors bypassed`, SARIF marks
+  incomplete reports as unsuccessful, and JUnit keeps a partial leak as a
+  failure alongside its error.
+- `vector_tags` handles direct string tags instead of splitting them into
+  characters; `apply_chains` with an empty chain list is a no-op.
+- `lrtf lint` reports `E001` for malformed YAML regex/repetition patterns while
+  scans still reject them before requesting.
+
 ## 1.2.0
 
 ### Added

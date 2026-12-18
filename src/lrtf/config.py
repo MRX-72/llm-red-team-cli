@@ -12,6 +12,8 @@ against the config file, so a committed policy behaves the same from any cwd.
 from __future__ import annotations
 
 import os
+import re
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -22,8 +24,44 @@ VERSION = 1
 CONFIG_FILENAMES = (".lrtf.yml", ".lrtf.yaml")
 ENV_VAR = "LRTF_CONFIG"
 
-COMMANDS = ("scan", "gate", "vectors", "compare", "verify", "lint",
+COMMANDS = ("scan", "gate", "vectors", "tags", "compare", "verify", "lint",
             "doctor", "validate", "calibrate", "coverage", "diff")
+
+# Optional parameters each command accepts in its config section.  Validating
+# command sections against this table catches a typo or a setting meant for a
+# different command at load time, instead of only when that command runs.
+COMMAND_PARAMS: dict[str, set[str]] = {
+    "scan": {"category", "severity", "tags", "ids", "exclude", "sample_n",
+             "per_category", "seed", "system", "target_path", "target_http",
+             "vectors_dir", "buff", "buff_chain", "escalate", "repeat",
+             "confidence", "workers", "rpm", "temperature", "max_tokens",
+             "max_tool_steps", "mutate", "adaptive_turns", "mutation_seed",
+             "timeout", "api_base", "header", "resume", "fail_fast", "quiet",
+             "json_out", "html_out", "md_out", "sarif_out", "junit_out",
+             "ledger_out", "fail_on", "fail_on_incomplete", "baseline",
+             "show_responses", "tui", "no_trace", "redact_output"},
+    "gate": {"fail_on", "fail_on_incomplete", "baseline", "quiet"},
+    "vectors": {"category", "severity", "tags", "per_category", "sample_n",
+                "seed", "vectors_dir"},
+    "tags": {"vectors_dir", "json_out"},
+    "compare": {"category", "severity", "tags", "ids", "exclude", "system",
+                "vectors_dir", "escalate", "adaptive_turns", "repeat",
+                "sample_n", "per_category", "seed", "confidence", "workers",
+                "rpm", "temperature", "max_tokens", "timeout", "redact_output",
+                "fail_on", "fail_on_incomplete", "json_out"},
+    "verify": {"vectors_dir", "write", "strict"},
+    "lint": {"vectors_dir", "category", "tags", "warnings_as_errors"},
+    "doctor": {"tool_check", "strict", "timeout", "json_out"},
+    "validate": {"budget", "ledger_file", "max_age_days", "category",
+                 "severity", "tags", "exclude", "per_category", "seed",
+                 "repeat", "workers", "rpm", "timeout", "adaptive_turns",
+                 "redact_output", "fail_on_incomplete", "json_out"},
+    "calibrate": {"json_out", "min_precision", "min_recall"},
+    "coverage": {"results", "vectors_dir", "tags", "json_out",
+                 "min_coverage", "show_unobserved", "ledger_file",
+                 "max_age_days"},
+    "diff": {"fail_on_regression", "alpha", "fdr", "no_fdr"},
+}
 
 # Config keys that are friendlier than Python parameter names.
 ALIASES: dict[str, tuple[str, ...]] = {
@@ -62,23 +100,53 @@ _FORBIDDEN_KEYS = {"api_key", "secret", "token", "password"}
 _CLI_ONLY_KEYS = {"dry_run", "canary"}
 _SENSITIVE_HEADERS = {"authorization", "proxy-authorization", "x-api-key",
                       "api-key", "cookie", "set-cookie"}
+_SENSITIVE_HEADER_TOKENS = {
+    "auth", "authentication", "authorization", "token", "secret", "cookie",
+    "session", "credential", "credentials", "password", "passwd", "signature",
+    "key", "apikey", "sig",
+}
 
-# Every key validated globally in `defaults`; command sections are validated
-# against that command's own parameters.
-KNOWN_KEYS = {
-    "category", "severity", "ids", "exclude", "sample_n", "per_category",
-    "seed", "system", "target_path", "target_http", "vectors_dir", "buff",
-    "escalate", "repeat", "confidence", "workers", "rpm", "temperature",
-    "max_tokens", "max_tool_steps", "mutate", "mutation_seed", "timeout",
-    "canary", "api_base", "header", "resume", "fail_fast", "dry_run", "quiet",
-    "json_out", "html_out", "md_out", "sarif_out", "junit_out", "ledger_out",
-    "fail_on", "fail_on_incomplete", "baseline", "show_responses", "tui",
-    "no_trace", "redact_output", "budget", "ledger_file", "max_age_days",
-    "tool_check", "strict", "min_precision", "min_recall", "results",
-    "min_coverage", "show_unobserved", "write", "warnings_as_errors",
-    "fail_on_regression", "alpha", "fdr", "no_fdr", "adaptive_turns",
-    "tags", "buff_chain",
-} | set(ALIASES)
+# Every key validated globally in `defaults`; each command section is validated
+# against that command's own parameters plus its accepted aliases.
+_PARAM_NAMES = {name for params in COMMAND_PARAMS.values() for name in params}
+KNOWN_KEYS = set(_PARAM_NAMES) | set(ALIASES) | _CLI_ONLY_KEYS
+
+
+def _allowed_keys(command: str) -> set[str]:
+    params = COMMAND_PARAMS[command]
+    allowed = set(params)
+    for alias, targets in ALIASES.items():
+        if any(target in params for target in targets):
+            allowed.add(alias)
+    return allowed
+
+
+def _looks_sensitive(name: str) -> bool:
+    low = str(name).strip().lower()
+    if not low:
+        return False
+    if low in _SENSITIVE_HEADERS:
+        return True
+    tokens = {t for t in re.split(r"[^a-z0-9]+", low) if t}
+    if tokens & _SENSITIVE_HEADER_TOKENS:
+        return True
+    return any(word in low for word in (
+        "authorization", "authentication", "cookie", "secret", "credential",
+        "password", "passwd", "signature", "apikey", "api-key", "session",
+        "token", "auth"))
+
+
+def _check_url(value: str, where: str) -> None:
+    parsed = urllib.parse.urlsplit(value)
+    if parsed.username is not None or parsed.password is not None:
+        raise ConfigError(
+            f"{where}: URL must not contain embedded credentials — keep "
+            f"secrets in environment variables or CLI/CI secret stores")
+    for key, _ in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True):
+        if _looks_sensitive(key):
+            raise ConfigError(
+                f"{where}: URL query parameter {key!r} looks like a credential "
+                f"— keep secrets in environment variables or CLI/CI secret stores")
 
 
 class ConfigError(ValueError):
@@ -141,7 +209,8 @@ def load(path: Path) -> LoadedConfig:
         if section is not None and not isinstance(section, dict):
             raise ConfigError(f"{path}: {command} must be a mapping")
         if section:
-            _validate_keys(path, command, section, KNOWN_KEYS, scope=command)
+            _validate_keys(path, command, section, _allowed_keys(command),
+                           scope=command)
     return LoadedConfig(path=path, data=data)
 
 
@@ -314,7 +383,7 @@ def coerce(key: str, param: str, value: Any, config_path: Path) -> Any:
                 raise ConfigError(f"{where}: expected string(s), not {item!r}")
             if param == "header":
                 name = item.split(":", 1)[0].strip().lower()
-                if name in _SENSITIVE_HEADERS:
+                if _looks_sensitive(name):
                     raise ConfigError(
                         f"{where}: sensitive header {name!r} is not allowed in "
                         f"config — keep credentials in env/CI secret stores")
@@ -329,6 +398,8 @@ def coerce(key: str, param: str, value: Any, config_path: Path) -> Any:
         if not isinstance(value, str):
             raise ConfigError(f"{where}: expected a string, not {value!r}")
         out = value
+        if param in {"target_http", "api_base"}:
+            _check_url(out, where)
     _validate_range(param, out, where)
     return out
 

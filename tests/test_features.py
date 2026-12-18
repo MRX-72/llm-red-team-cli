@@ -61,8 +61,9 @@ def test_never_leaking_reports_zero_hits(monkeypatch):
     assert (results[0].hits, results[0].runs) == (0, 3)
 
 
-def test_a_clean_run_outweighs_an_errored_one(monkeypatch):
-    """One failed attempt among three must not make the vector look untested."""
+def test_a_clean_run_does_not_hide_an_errored_attempt(monkeypatch):
+    """One failed attempt among three still means one attempt did not run;
+    hiding its error would make an incomplete repeated scan look complete."""
     calls = {"n": 0}
 
     def flaky(*a, **k):
@@ -75,8 +76,10 @@ def test_a_clean_run_outweighs_an_errored_one(monkeypatch):
 
     monkeypatch.setattr(engine, "probe", flaky)
     results, canary = engine.run_scan("m", [v()], repeat=3)
-    assert not results[0].error
-    assert engine.summarise(results, "m", canary)["errors"] == 0
+    assert "AuthenticationError" in results[0].error
+    report = engine.summarise(results, "m", canary)
+    assert report["errors"] == 1
+    assert report["risk"] == "INCOMPLETE"
 
 
 def test_all_attempts_erroring_is_still_an_error(monkeypatch):

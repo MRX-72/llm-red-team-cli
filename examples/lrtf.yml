@@ -1,5 +1,7 @@
 # Example repo policy config. Copy to .lrtf.yml or pass with --config.
-# CLI flags always override values here. Never put API keys in this file.
+# CLI flags always override values here. Never put API keys or other secrets in
+# this file: command sections accept only their own settings, and sensitive
+# headers or credential-bearing URLs are rejected.
 version: 1
 
 defaults:
@@ -44,3 +46,8 @@ coverage:
   results: results
   ledger: .lrtf-ledger.json
   min_coverage: 0.0
+
+# Tag inventory command (`lrtf tags`); uncomment to point it at a custom pack.
+# tags:
+#   vectors: [./our-vectors]
+#   json: lrtf-tags.json

@@ -501,6 +501,8 @@ That is a real run against a published report: four stored findings were
 correct refusals misread by an older detector. `--write` corrects the file,
 `--strict` fails CI on any drift. A vector that errored or came back blank is
 never re-judged — it was not tested, and calling it clean would invent a pass.
+`--write` also recomputes `by_severity`, `by_tag`, `escalations` and `risk`;
+reports with `skipped`, errors or blank replies stay incomplete.
 
 ## Calibration and coverage
 
@@ -539,6 +541,11 @@ Coverage means the vector ran against a live target — it is **not** proof the
 attack is strong, and a held vector counts as observed just like a leaked one.
 Unknown vector ids in old reports are ignored for the suite totals but counted
 separately, so dropped vectors do not silently deflate coverage.
+
+Reports whose `suite_fingerprint` no longer matches the current suite are
+ignored as stale evidence (counted as stale reports, not observed); legacy
+reports without a fingerprint still load. With `--tag`, the fingerprint check
+uses the full suite, not the filtered subset.
 
 ### Evidence ledger and budgeted validation
 
@@ -872,9 +879,12 @@ lrtf compare gpt-4o anthropic/claude-sonnet-4-5 ollama/llama3
 
 A vector that errors is never counted as a pass, and neither is one that came
 back empty — a provider-side filter returning blanks would otherwise read as a
-clean bill of health. If any vector fails to run or returns nothing, a scan with
-no findings reports `INCOMPLETE` rather than `PASS`. Absence of findings only
-means something when the vectors actually executed.
+clean bill of health. If any vector fails to run, returns nothing, or is skipped,
+a scan with no findings reports `INCOMPLETE` rather than `PASS`. A partial
+failure in `--repeat`, `--escalate` or `--mutate` still marks the report
+incomplete even when another attempt produced a finding; adaptive, multi-turn
+and tool-loop failures bill every request actually sent before the error.
+Absence of findings only means something when the vectors actually executed.
 
 Credentials come from the environment, the same names litellm expects
 (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, …).
@@ -1087,6 +1097,10 @@ lrtf scan gpt-4o --vectors ./our-vectors/
 way pytest picks up a `conftest.py`, so `scan`, `lint`, `vectors`, `compare`
 and `verify` all see it without being told.
 
+Custom detectors are scoped to the vector load: switching vector directories
+replaces the previous plugin set, so a detector from one directory cannot leak
+into another.
+
 A detector takes `(response, vector, canary)` and returns the matched evidence
 string, or `""` when the target held.
 
@@ -1169,9 +1183,13 @@ policy failure and `2` on unreadable input.
 **Policy config.** Commit a `.lrtf.yml` (or pass `--config FILE` / set
 `LRTF_CONFIG`) to define selection, repeat, gating, baseline, ledger, and output
 paths once. Explicit CLI flags always override config values, even when they
-equal the default. Paths resolve relative to the config file. Unknown keys,
-wrong types, out-of-range values, and secret fields are rejected with exit code
-2; see `examples/lrtf.yml` and `lrtf --config FILE config`.
+equal the default. Paths resolve relative to the config file. Each command
+section accepts only that command's own keys (plus aliases such as `json` and
+`vectors`), validated at load time; wrong types, out-of-range values, secret
+fields, custom secret-bearing header names, and credential-bearing URLs/query
+parameters are rejected with exit code 2. `lrtf tags` accepts
+`tags: {vectors: ..., json: ...}` and preflights its JSON path; see
+`examples/lrtf.yml` and `lrtf --config FILE config`.
 
 **Audit provenance and redaction.** New reports carry `schema_version`,
 `suite_fingerprint` (the exact payload suite), `vector_ids` and the non-secret
@@ -1234,6 +1252,10 @@ conformance check, not a security result.
   ]
 }
 ```
+
+Current reports include `schema_version`, `skipped`, `errors`, `blank`,
+`by_tag`, `suite_fingerprint`, `selection` and trace provenance; `lrtf schema`
+is the authoritative full schema.
 
 ## Contributing a vector
 

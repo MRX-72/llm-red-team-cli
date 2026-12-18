@@ -92,9 +92,19 @@ def load_reports(root: str | Path) -> tuple[list[dict], int]:
 
 def coverage(vectors: Iterable[Vector], reports: Iterable[dict],
              ignored: int = 0, ledger_data: dict | None = None,
-             max_age_days: float | None = None) -> dict:
-    """Summarise which current vectors have valid stored or ledger evidence."""
+             max_age_days: float | None = None,
+             suite_vectors: Iterable[Vector] | None = None) -> dict:
+    """Summarise which current vectors have valid stored or ledger evidence.
+
+    A report whose ``suite_fingerprint`` does not match the current suite is
+    stale evidence: its vector ids may still exist, but the payloads or
+    detectors changed.  Legacy reports with no fingerprint are still counted so
+    old report directories stay readable.
+    """
     vectors = list(vectors)
+    suite_vectors = (list(suite_vectors) if suite_vectors is not None
+                     else list(vectors))
+    suite = ledger_mod.suite_fingerprint(suite_vectors)
     rows: dict[str, dict] = {}
     for vector in vectors:
         rows[vector.id] = {
@@ -109,7 +119,15 @@ def coverage(vectors: Iterable[Vector], reports: Iterable[dict],
 
     unknown = 0
     counted = 0
+    stale_reports = 0
     for report in reports:
+        if not isinstance(report, dict):
+            stale_reports += 1
+            continue
+        fingerprint = report.get("suite_fingerprint")
+        if fingerprint not in (None, "") and fingerprint != suite:
+            stale_reports += 1
+            continue
         counted += 1
         model = str(report.get("model") or "")
         scanned = str(report.get("scanned_at") or "")
@@ -139,8 +157,7 @@ def coverage(vectors: Iterable[Vector], reports: Iterable[dict],
 
     stale = 0
     if ledger_data is not None:
-        suite = ledger_mod.suite_fingerprint(vectors)
-        stale = ledger_mod.stale_count(ledger_data, vectors,
+        stale = ledger_mod.stale_count(ledger_data, suite_vectors,
                                        max_age_days=max_age_days)
         for vid, observations in ledger_mod.observations(
                 ledger_data, max_age_days=max_age_days, suite=suite).items():
@@ -192,6 +209,7 @@ def coverage(vectors: Iterable[Vector], reports: Iterable[dict],
         "leaked": sum(1 for row in detail if row["leaked"]),
         "ratio": observed / total if total else 0.0,
         "reports": counted,
+        "stale_reports": stale_reports,
         "ignored": ignored,
         "unknown": unknown,
         "stale": stale,

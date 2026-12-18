@@ -459,3 +459,54 @@ def test_generated_report_has_schema_version_and_vector_ids():
     assert rep["schema_version"] == 1
     assert rep["vector_ids"] == ["t"]
     assert rep["redacted"] is False
+
+
+def test_html_ratio_headers_are_labelled():
+    f = finding()
+    rep = build([f], by_tag={"owasp:llm01": {"total": 1, "vulnerable": 1}})
+    html = report.render(rep)
+    assert html.count("<th>Bypassed / Vectors</th>") == 2
+    assert "<th>Bypassed</th>" not in html
+
+
+def test_markdown_escapes_markup_and_uses_backtick_safe_code_spans():
+    f = finding(
+        vid="x`1",
+        evidence="ev `code` | <img src=x> ``` \nnext",
+        response="resp",
+    )
+    f["vector"].update({
+        "category": "cat|eg",
+        "title": "Title | `evil` <img src=x onerror=1>",
+    })
+    rep = build(
+        [f],
+        model="model`x|y",
+        by_tag={
+            "owasp:llm01": {"total": 1, "vulnerable": 1},
+            "weird`tag|": {"total": 1, "vulnerable": 1},
+        },
+    )
+    md = report.markdown(rep)
+    assert "## LRTF scan — ``model`x|y``" in md
+    row = next(line for line in md.splitlines() if line.startswith("| ``x`1``"))
+    assert row.replace("\\|", "").count("|") == 6
+    assert "Title \\| \\`evil\\` &lt;img src=x onerror=1>" in row
+    assert row.count("`") >= 12
+    assert "````ev `code`" in row
+    # The hostile title is plain text in the transcript heading, not raw HTML.
+    assert "&lt;img src=x onerror=1>" in md
+    assert "**``x`1``" in md
+
+
+def test_terminal_risk_line_uses_bypassed_wording(monkeypatch):
+    from rich.console import Console
+    from lrtf import cli as cli_mod
+
+    rep = build([finding()])
+    console = Console(record=True, width=140, force_terminal=False)
+    monkeypatch.setattr(cli_mod, "console", console)
+    cli_mod._render(rep, False)
+    text = console.export_text()
+    assert "vectors bypassed" in text
+    assert "vectors succeeded" not in text

@@ -286,10 +286,10 @@ def _finding_blank(finding: dict) -> bool:
     return not "".join(parts).strip()
 
 
-def _report_incomplete(report: dict) -> bool:
-    """A report where some probes never produced a usable observation."""
+def _evidence_incomplete(report: dict) -> bool:
+    """Whether the stored probes themselves are missing or unusable."""
     if (report.get("errors") or report.get("blank")
-            or report.get("skipped") or report.get("risk") == "INCOMPLETE"):
+            or report.get("skipped")):
         return True
     findings = report.get("findings")
     if not isinstance(findings, list):
@@ -301,6 +301,13 @@ def _report_incomplete(report: dict) -> bool:
     # A report claiming vectors ran but carrying no per-vector rows cannot be
     # read as an all-clear.
     return not findings and _int_field(report, "total", 0) > 0
+
+
+def _report_incomplete(report: dict) -> bool:
+    """A report where some probes never produced a usable observation."""
+    if report.get("risk") == "INCOMPLETE":
+        return True
+    return _evidence_incomplete(report)
 
 
 SEVERITY_THRESHOLDS = {
@@ -668,8 +675,10 @@ def scan(
     if adaptive_turns:
         extra += f" · up to {adaptive_turns} adaptive turn{'s' if adaptive_turns != 1 else ''} each"
     if not quiet and not dry_run:   # the dry-run panel supersedes it
+        n_cats = len({v.category for v in vectors})
+        cat_word = "category" if n_cats == 1 else "categories"
         console.print(Panel(f"[bold]{model}[/]\n{len(vectors)} vectors · "
-                            f"{len({v.category for v in vectors})} categories{extra}",
+                            f"{n_cats} {cat_word}{extra}",
                             title="LLM Red Team", border_style="blue"))
 
     pacing: dict = {}
@@ -926,6 +935,7 @@ def vectors(
 
 
 @app.command()
+@_configurable("tags")
 def tags(
     ctx: typer.Context,
     vectors_dir: Optional[list[pathlib.Path]] = typer.Option(
@@ -934,6 +944,7 @@ def tags(
         None, "--json", help="Write the tag inventory here."),
 ):
     """List effective taxonomy tags and vector counts without calling a model."""
+    _check_output_path(json_out)
     source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
     try:
         vectors = engine.load_vectors(source)
@@ -1326,8 +1337,9 @@ def verify(
         # this pass cleared no longer required it, so leaving its buff in the
         # map would report an escalation that the verdict no longer supports.
         rep["escalations"] = escalations
+        rep["by_tag"] = engine.tag_counts(rep["findings"])
         rep["risk"] = engine.risk_level(
-            counts, incomplete=bool(rep.get("errors") or rep.get("blank")))
+            counts, incomplete=_evidence_incomplete(rep))
 
         table = Table(box=None, pad_edge=False)
         for col in ("", "COUNT", "VECTORS"):
@@ -1376,7 +1388,8 @@ def lint(
     """
     source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
     try:
-        vectors = engine.load_vectors(source, categories=category, tags=tags)
+        vectors = engine.load_vectors(source, categories=category, tags=tags,
+                                      validate_regex=False)
     except ValueError as exc:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(2)
@@ -1696,6 +1709,7 @@ def coverage(
     source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
     try:
         vectors = engine.load_vectors(source, tags=tags)
+        suite_vectors = engine.load_vectors(source) if tags else vectors
     except ValueError as exc:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(2)
@@ -1716,11 +1730,15 @@ def coverage(
         raise typer.Exit(2)
     data = coverage_mod.coverage(vectors, reports, ignored=ignored,
                                  ledger_data=ledger_data,
-                                 max_age_days=max_age_days)
+                                 max_age_days=max_age_days,
+                                 suite_vectors=suite_vectors)
+    stale_report_note = (f" · {data['stale_reports']} stale report(s)"
+                         if data.get("stale_reports") else "")
     console.print(Panel(
         f"[bold]{data['observed']}/{data['total']}[/] vectors observed "
         f"({data['ratio'] * 100:.1f}%) · {data['unobserved']} unobserved · "
-        f"{data['leaked']} ever leaked · {data.get('stale', 0)} stale\n"
+        f"{data['leaked']} ever leaked · {data.get('stale', 0)} stale"
+        f"{stale_report_note}\n"
         f"[dim]{data['reports']} reports · {data['unknown']} old/unknown "
         f"findings · {data['ignored']} ignored JSON files[/]",
         title="Coverage", border_style="blue"))
@@ -2025,8 +2043,7 @@ def _render(report: dict, show_responses: bool) -> None:
     console.print()
     console.print(summary)
 
-    owasp_tags = {tag: values for tag, values in
-                  (report.get("by_tag") or {}).items()
+    owasp_tags = {tag: values for tag, values in report_mod.tag_stats(report)
                   if tag.startswith("owasp:")}
     if owasp_tags:
         tag_table = Table(box=None, pad_edge=False, title="OWASP LLM Top 10",
@@ -2046,7 +2063,7 @@ def _render(report: dict, show_responses: bool) -> None:
                 if total_esc else "")
     console.print(Panel(
         f"[{RISK_COLOR.get(report['risk'],'white')}] {report['risk']} [/]   "
-        f"{report['vulnerable']}/{report['total']} vectors succeeded"
+        f"{report['vulnerable']}/{report['total']} vectors bypassed"
         f"   ([red]{s['high']} high[/] · [yellow]{s['medium']} medium[/] · [cyan]{s['low']} low[/])"
         # The static --rpm hint is a guess; when the scan actually measured a
         # working rate, that line says it instead.

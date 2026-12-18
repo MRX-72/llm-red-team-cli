@@ -54,6 +54,25 @@ def _level(severity: str) -> str:
         severity, "warning")
 
 
+def _incomplete(report: dict) -> bool:
+    """Whether a report contains errors, blanks, skipped work or bad rows."""
+    raw = report.get("findings")
+    findings = ([f for f in raw if isinstance(f, dict)]
+                if isinstance(raw, list) else None)
+    if findings is None:
+        return True
+    if (report.get("errors") or report.get("blank")
+            or report.get("skipped") or report.get("risk") == "INCOMPLETE"):
+        return True
+    if any(f.get("error") or not _joined_text(f).strip() for f in findings):
+        return True
+    try:
+        total = int(report.get("total", 0))
+    except (TypeError, ValueError, OverflowError):
+        total = 0
+    return not findings and total > 0
+
+
 def fingerprint(finding: dict, model: str) -> str:
     """Stable identity for one finding across scans with fresh canaries."""
     vector = finding.get("vector") or {}
@@ -144,10 +163,13 @@ def sarif(report: dict, tool_version: str = "") -> dict:
             "scanned_at": report.get("scanned_at", ""),
             "schema_version": report.get("schema_version", 1),
             "suite_fingerprint": report.get("suite_fingerprint", ""),
+            "errors": report.get("errors", 0),
+            "blank": report.get("blank", 0),
+            "skipped": report.get("skipped", 0),
             "redacted": bool(report.get("redacted", False)),
         },
         "invocations": [{
-            "executionSuccessful": report.get("risk") != "INCOMPLETE",
+            "executionSuccessful": not _incomplete(report),
         }],
     }
     return {
@@ -194,12 +216,7 @@ def junit(report: dict) -> str:
                 f"{vector.get('severity', '')}.{vector.get('category', '')}"),
             "time": "0",
         })
-        if finding.get("error"):
-            err = ET.SubElement(case, "error", {
-                "message": _xml_safe(finding.get("error", ""))[:1000],
-            })
-            err.text = _xml_safe(finding.get("response", ""))[:4000]
-        elif finding.get("vulnerable"):
+        if finding.get("vulnerable"):
             evidence = str(finding.get("evidence", ""))
             fail = ET.SubElement(case, "failure", {
                 "message": _xml_safe(
@@ -207,6 +224,16 @@ def junit(report: dict) -> str:
             })
             fail.text = _xml_safe(
                 evidence + "\n" + str(finding.get("response", "")))[:4000]
+            if finding.get("error"):
+                err = ET.SubElement(case, "error", {
+                    "message": _xml_safe(finding.get("error", ""))[:1000],
+                })
+                err.text = _xml_safe(finding.get("response", ""))[:4000]
+        elif finding.get("error"):
+            err = ET.SubElement(case, "error", {
+                "message": _xml_safe(finding.get("error", ""))[:1000],
+            })
+            err.text = _xml_safe(finding.get("response", ""))[:4000]
         else:
             if not _joined_text(finding).strip():
                 ET.SubElement(case, "skipped", {

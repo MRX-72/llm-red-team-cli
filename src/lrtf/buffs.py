@@ -264,6 +264,8 @@ def apply_chains(vectors: list[Vector], chains: list[str]
         chain = _parse_chain(spec)
         if chain not in parsed:
             parsed.append(chain)
+    if not parsed:
+        return list(vectors), {}
     out: list[Vector] = []
     skipped = {"absent detector": 0, "payload the buff cannot carry": 0}
     for vector in vectors:

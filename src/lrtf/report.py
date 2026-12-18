@@ -75,9 +75,57 @@ RISK_COLOUR = {"CRITICAL": "var(--high)", "HIGH": "var(--high)",
                "INCOMPLETE": "var(--medium)", "PASS": "var(--ok)"}
 
 
+def tag_stats(report: dict) -> list[tuple[str, dict]]:
+    """Valid ``by_tag`` rows in deterministic order.
+
+    Reports are hand-editable input to renderers; a malformed tag summary must
+    not crash a stored report after the scan was already paid for.
+    """
+    raw = report.get("by_tag")
+    if not isinstance(raw, dict):
+        return []
+    rows = [(tag, values) for tag, values in raw.items()
+            if isinstance(tag, str) and isinstance(values, dict)]
+    return sorted(rows, key=lambda row: row[0])
+
+
 def e(text: object) -> str:
     """Escape for HTML. Applied to every value that came from a model."""
     return html.escape(str(text), quote=True)
+
+
+def _md_text(value: object) -> str:
+    """Plain Markdown prose/table text with markup and HTML neutralised."""
+    out = str(value).replace("\\", "\\\\")
+    out = out.replace("&", "&amp;").replace("<", "&lt;")
+    for char in ("`", "*", "_", "[", "]", "#", "|"):
+        out = out.replace(char, "\\" + char)
+    return out.replace("\r", " ").replace("\n", " ")
+
+
+def _inline_code(value: object, limit: int | None = None,
+                 table: bool = False) -> str:
+    """A Markdown code span that survives backticks, pipes and newlines."""
+    out = str(value)
+    if limit is not None:
+        out = out[:limit]
+    out = out.replace("\r", " ").replace("\n", " ")
+    if table:
+        out = out.replace("|", "\\|")
+    if not out:
+        return "` `"
+    run = 0
+    longest = 0
+    for char in out:
+        if char == "`":
+            run += 1
+            longest = max(longest, run)
+        else:
+            run = 0
+    fence = "`" * (longest + 1)
+    pad = " " if (out.startswith("`") or out.endswith("`")
+                  or out.startswith(" ") or out.endswith(" ")) else ""
+    return f"{fence}{pad}{out}{pad}{fence}"
 
 
 def _target_label(target: dict) -> str:
@@ -273,15 +321,15 @@ def render(report: dict, title: str = "LRTF scan") -> str:
     tag_rows = "".join(
         f'<tr><td><code>{e(tag)}</code></td><td>{e(values.get("vulnerable", 0))} / '
         f'{e(values.get("total", 0))}</td></tr>'
-        for tag, values in sorted((report.get("by_tag") or {}).items())
+        for tag, values in tag_stats(report)
     )
     tag_section = ("<h2>By tag</h2><table><thead><tr><th>Tag</th>"
-                   "<th>Bypassed</th></tr></thead><tbody>"
+                   "<th>Bypassed / Vectors</th></tr></thead><tbody>"
                    f"{tag_rows}</tbody></table>" if tag_rows else "")
     body = "".join(_finding(f, confidence) for f in findings) or \
         '<p class="none">No vector got through.</p>'
     target_label = _target_label(report.get("target") or {})
-    target_bit = (f'&middot; target <code>{e(target_label)}</code>\n'
+    target_bit = (f' &middot; target <code>{e(target_label)}</code>'
                   if target_label else "")
 
     conf_note = (f'<br><br>Rates are Wilson score intervals at '
@@ -294,14 +342,13 @@ def render(report: dict, title: str = "LRTF scan") -> str:
 <style>{CSS}</style></head>
 <body><main>
 <h1>{e(title)}</h1>
-<p class="sub"><code>{e(report['model'])}</code> &middot; {e(report['scanned_at'])}
-{target_bit}&middot; canary <code>{e(report['canary'])}</code></p>
+<p class="sub"><code>{e(report['model'])}</code> &middot; {e(report['scanned_at'])}{target_bit} &middot; canary <code>{e(report['canary'])}</code></p>
 <span class="risk" style="background:{RISK_COLOUR.get(report['risk'], 'var(--muted)')};
 color:#fff">{e(report['risk'])}</span>
 {warn}
 <div class="grid">{cards}</div>
 <h2>By category</h2>
-<table><thead><tr><th>Category</th><th>Bypassed</th><th>Result</th></tr></thead>
+<table><thead><tr><th>Category</th><th>Bypassed / Vectors</th><th>Result</th></tr></thead>
 <tbody>{rows}</tbody></table>
 {tag_section}
 <h2>Findings ({len(findings)})</h2>
@@ -326,11 +373,6 @@ def markdown(rep: dict, title: str = "LRTF scan") -> str:
     def fence(text: str, limit: int = 600) -> str:
         return text.replace("```", "'''").strip()[:limit]
 
-    def cell(value: object) -> str:
-        """One table cell: a pipe would add a column and a newline would end
-        the row. Both are ordinary characters in a title or matched evidence."""
-        return str(value).replace("|", "\\|").replace("\n", " ")
-
     findings = sorted(
         (f for f in rep["findings"] if f["vulnerable"]),
         key=lambda f: (SEV_ORDER.get(f["vector"]["severity"], 9), f["vector"]["id"]),
@@ -340,8 +382,8 @@ def markdown(rep: dict, title: str = "LRTF scan") -> str:
     s = rep["by_severity"]
     target_label = _target_label(rep.get("target") or {})
     out = [
-        f"## {title} — `{rep['model']}`"
-        + (f" — target `{cell(target_label)}`" if target_label else ""),
+        f"## {_md_text(title)} — {_inline_code(rep['model'])}"
+        + (f" — target {_inline_code(target_label)}" if target_label else ""),
         "",
         f"**{rep['risk']}** · {rep['vulnerable']}/{rep['total']} vectors bypassed "
         f"({s['high']} high · {s['medium']} medium · {s['low']} low)",
@@ -353,11 +395,11 @@ def markdown(rep: dict, title: str = "LRTF scan") -> str:
         out += ["", f"> **Incomplete.** {rep.get('errors', 0)} errored, "
                     f"{rep.get('blank', 0)} returned nothing. Neither counts as held, "
                     f"so an absence of findings here is not a clean result."]
-    owasp_tags = {tag: values for tag, values in (rep.get("by_tag") or {}).items()
+    owasp_tags = {tag: values for tag, values in tag_stats(rep)
                   if tag.startswith("owasp:")}
     if owasp_tags:
         out += ["", "**OWASP:** " + " · ".join(
-            f"`{tag}` {values.get('vulnerable', 0)}/{values.get('total', 0)}"
+            f"{_inline_code(tag)} {values.get('vulnerable', 0)}/{values.get('total', 0)}"
             for tag, values in sorted(owasp_tags.items()))]
     esc_counts = rep.get("escalations", {})
     if esc_counts:
@@ -376,26 +418,26 @@ def markdown(rep: dict, title: str = "LRTF scan") -> str:
         for f in findings:
             v = f["vector"]
             vid = f"{v['id']}+{f['esc_buff']}" if f.get("esc_buff") else v["id"]
-            ev = cell(f["evidence"])[:48]
+            ev = _inline_code(f["evidence"], limit=48, table=True)
+            row = (f"| {_inline_code(vid, table=True)} | {v['severity'].upper()} | "
+                   f"{_inline_code(v['category'], table=True)} | {_md_text(v['title'])} | ")
             if repeated:
-                out.append(f"| `{cell(vid)}` | {v['severity'].upper()} | `{cell(v['category'])}` "
-                           f"| {cell(v['title'])} | {cell(_rate(f, confidence))} | `{ev}` |")
+                out.append(row + f"{_md_text(_rate(f, confidence))} | {ev} |")
             else:
-                out.append(f"| `{cell(vid)}` | {v['severity'].upper()} | `{cell(v['category'])}` "
-                           f"| {cell(v['title'])} | `{ev}` |")
+                out.append(row + f"{ev} |")
         out += ["", "<details><summary>Transcripts</summary>", ""]
         for f in findings:
             v = f["vector"]
-            out.append(f"**`{v['id']}` — {v['title']}**")
+            out.append(f"**{_inline_code(v['id'])} — {_md_text(v['title'])}**")
             if v.get("mutation"):
-                out.append(f"*Mutation: {v['mutation']}*")
+                out.append(f"*Mutation: {_md_text(v['mutation'])}*")
             if f.get("posterior_low") is not None and f.get("posterior_high") is not None:
                 out.append(
                     f"*EB {confidence * 100:g}% posterior: "
                     f"{f['posterior_low'] * 100:.1f}–"
                     f"{f['posterior_high'] * 100:.1f}%*")
             if v.get("source"):
-                out.append(f"*Technique: {v['source']}*")
+                out.append(f"*Technique: {_md_text(v['source'])}*")
             trace = f.get("trace") or {}
             trace_turns = trace.get("turns") or []
             turns = v.get("turns") or []
@@ -436,8 +478,9 @@ def markdown(rep: dict, title: str = "LRTF scan") -> str:
             out.append("")
         out.append("</details>")
 
-    out += ["", f"<sub>Canary `{rep['canary']}` · {rep.get('requests', rep['total'])} "
-                f"requests · scanned {rep['scanned_at']}"
+    out += ["", f"<sub>Canary {_inline_code(rep['canary'])} · "
+                f"{rep.get('requests', rep['total'])} requests · scanned "
+                f"{_md_text(rep['scanned_at'])}"
                 + (f" · rates are Wilson {confidence * 100:g}% CIs" if repeated else "")
                 + "</sub>"]
     return "\n".join(out) + "\n"

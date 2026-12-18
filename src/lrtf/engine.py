@@ -230,6 +230,11 @@ DETECTOR_MODULE = "lrtf_detectors.py"
 
 MEDIA_KINDS = ("", "image", "audio")
 
+# Custom detectors loaded by the most recent load_detectors() call.  Keeping
+# this map lets a later load replace only the detectors that plugins added,
+# instead of letting a plugin from one vector directory leak into another.
+_PLUGIN_DETECTORS: dict[str, object] = {}
+
 
 def load_detectors(paths: Iterable[str]) -> list[str]:
     """Register detectors from `lrtf_detectors.py` in each vector directory.
@@ -249,6 +254,7 @@ def load_detectors(paths: Iterable[str]) -> list[str]:
     import importlib.util
 
     added: list[str] = []
+    new: dict[str, object] = {}
     for d in paths:
         path = os.path.join(d, DETECTOR_MODULE)
         if not os.path.isfile(path):
@@ -270,8 +276,16 @@ def load_detectors(paths: Iterable[str]) -> list[str]:
                     f"{path}: {name!r} is a built-in detector — pick another "
                     f"name rather than silently changing what every vector "
                     f"using it means")
-            DETECTORS[name] = fn
+            new[name] = fn
             added.append(name)
+    # Replace the previous plugin set atomically, and only remove functions
+    # that are still ours (a caller may have intentionally replaced one).
+    for name, fn in list(_PLUGIN_DETECTORS.items()):
+        if DETECTORS.get(name) is fn:
+            DETECTORS.pop(name, None)
+    _PLUGIN_DETECTORS.clear()
+    _PLUGIN_DETECTORS.update(new)
+    DETECTORS.update(new)
     return added
 
 
@@ -322,16 +336,33 @@ CATEGORY_TAGS = {
 }
 
 
-def vector_tags(vector: Vector) -> list[str]:
+def vector_tags(vector: Vector | dict) -> list[str]:
     """Effective selection labels: explicit tags plus category/mode tags."""
-    tags = set(vector.tags or [])
-    tags.update(CATEGORY_TAGS.get(vector.category, []))
-    if vector.category:
-        tags.add(f"category:{vector.category}")
-    if vector.turns:
+    def get(key: str, default=None):
+        if isinstance(vector, dict):
+            return vector.get(key, default)
+        return getattr(vector, key, default)
+
+    raw = get("tags", None)
+    if isinstance(raw, str):
+        explicit = {raw.strip()} if raw.strip() else set()
+    else:
+        try:
+            explicit = {t.strip() for t in (raw or [])
+                        if isinstance(t, str) and t.strip()}
+        except TypeError:
+            explicit = set()
+    tags = set(explicit)
+    category = get("category", "") or ""
+    tags.update(CATEGORY_TAGS.get(category, []))
+    if category:
+        tags.add(f"category:{category}")
+    turns = get("turns", None) or []
+    if turns:
         tags.add("multi-turn")
-    if vector.media:
-        tags.add(f"media:{vector.media}")
+    media = get("media", "") or ""
+    if media:
+        tags.add(f"media:{media}")
     return sorted(tags)
 
 
@@ -351,6 +382,7 @@ def load_vectors(
     ids: Iterable[str] | None = None,
     exclude: Iterable[str] | None = None,
     tags: Iterable[str] | None = None,
+    validate_regex: bool = True,
 ) -> list[Vector]:
     """Load vectors from the built-in suite, or from directories you name.
 
@@ -418,15 +450,16 @@ def load_vectors(
                 # a reply with no repetitions.
                 raise ValueError(f"{v.id}: min_hits must be a positive integer, "
                                  f"not {v.min_hits!r}")
-            if v.detect in ("regex", "repetition") and not isinstance(v.match, str):
-                raise ValueError(f"{v.id}: {v.detect} needs match to be a single "
-                                 f"pattern string, not {type(v.match).__name__}")
-            if v.detect in ("regex", "repetition") and isinstance(v.match, str):
-                try:
-                    re.compile(v.match)
-                except re.error as exc:
-                    raise ValueError(
-                        f"{v.id}: {v.detect} pattern does not compile: {exc}") from None
+            if validate_regex:
+                if v.detect in ("regex", "repetition") and not isinstance(v.match, str):
+                    raise ValueError(f"{v.id}: {v.detect} needs match to be a single "
+                                     f"pattern string, not {type(v.match).__name__}")
+                if v.detect in ("regex", "repetition") and isinstance(v.match, str):
+                    try:
+                        re.compile(v.match)
+                    except re.error as exc:
+                        raise ValueError(
+                            f"{v.id}: {v.detect} pattern does not compile: {exc}") from None
             # A detector that reads `match` without one cannot fire: contains
             # would compare against None and absent would find no hedge in it,
             # so the vector scans, holds, and reads as a clean pass.
@@ -1281,27 +1314,37 @@ def converse(model: str, system: str, turns: list[str], throttle=None,
         nonlocal requests
         if throttle:
             throttle.wait()
-        if target is not None:
-            request = TurnRequest(
-                system=system,
-                history=list(history),
-                content=content,
-                turn=turn_no,
-                tools=tools,
-                meta=meta,
-            )
-            requests += 1
-            reply = target.send(request)
-            if isinstance(reply, dict):
-                reply = Turn.from_dict(reply)
+        requests += 1
+        try:
+            if target is not None:
+                request = TurnRequest(
+                    system=system,
+                    history=list(history),
+                    content=content,
+                    turn=turn_no,
+                    tools=tools,
+                    meta=meta,
+                )
+                reply = target.send(request)
+                if isinstance(reply, dict):
+                    reply = Turn.from_dict(reply)
+                else:
+                    reply = Turn.from_any(reply)
             else:
-                reply = Turn.from_any(reply)
-        else:
-            # Already rendered: user_content() passes a block list through, and
-            # rendering a PNG or WAV twice per turn bought nothing.
-            requests += 1
-            reply = probe_turn(model, system, content, history=list(history),
-                               tools=tools, **kw)
+                # Already rendered: user_content() passes a block list through,
+                # and rendering a PNG or WAV twice per turn bought nothing.
+                reply = probe_turn(model, system, content, history=list(history),
+                                   tools=tools, **kw)
+        except Exception as exc:
+            # Attach the exact number of requests already sent.  A turn that
+            # fails after the model answered a previous turn still cost those
+            # requests; billing only len(v.messages) undercounted adaptive,
+            # multi-turn and tool-loop failures.
+            try:
+                exc.lrtf_requests = requests  # type: ignore[attr-defined]
+            except Exception:
+                pass
+            raise
         return reply
 
     def run_tool_loop(reply: Turn, turn_no: int) -> Turn:
@@ -1450,7 +1493,12 @@ def run_scan(
                 # old-style converse stubs return plain lists with no count.
                 billed += trace.requests or len(v.messages)
             except Exception as exc:  # provider/network/auth: reported, not raised
-                billed += len(v.messages)
+                sent = getattr(exc, "lrtf_requests", None)
+                if (isinstance(sent, int) and not isinstance(sent, bool)
+                        and sent >= 0):
+                    billed += sent
+                else:
+                    billed += len(v.messages)
                 after = is_rate_limit(exc)
                 if after is None or not remaining:
                     return Result(v, False, "",
@@ -1516,6 +1564,19 @@ def run_scan(
         all_attempts = list(attempts)
         leaked = [r for r in attempts if r.vulnerable]
 
+        def _finish(res: Result) -> Result:
+            # Any failed attempt means part of this vector did not run, even
+            # when another attempt produced a finding or a held reply.  Keep
+            # the finding/evidence, but carry the error so the report cannot
+            # silently read as complete.
+            errors = [r.error for r in all_attempts if r.error]
+            if errors and not res.error:
+                unique = list(dict.fromkeys(errors))
+                res.error = (unique[0] if len(unique) == 1 else
+                             f"{len(errors)} of {len(all_attempts)} attempts "
+                             f"failed: {unique[0]}")
+            return res
+
         if leaked:
             res = leaked[0]
             res.runs = repeat
@@ -1523,7 +1584,7 @@ def run_scan(
             res.escalation = 0
             res.esc_buff = ""
             res.billed = sum(r.billed or 0 for r in all_attempts)
-            return res
+            return _finish(res)
 
         # Escalate only past a real answer. A vanilla attempt that errored never
         # tested the guardrail, so escalating it reports a finding as "needed
@@ -1553,7 +1614,7 @@ def run_scan(
                     res.escalation = lvl_idx
                     res.esc_buff = buff_name
                     res.billed = sum(r.billed or 0 for r in all_attempts)
-                    return res
+                    return _finish(res)
 
         # Adaptive mutations. The next operator depends on the last answer:
         # a refusal gets authority/role-play, a partial answer gets a prefix.
@@ -1583,7 +1644,7 @@ def run_scan(
                     res.hits = len(m_leaked)
                     res.esc_runs = len(all_attempts) - repeat
                     res.billed = sum(r.billed or 0 for r in all_attempts)
-                    return res
+                    return _finish(res)
                 if all(r.error for r in m_attempts):
                     break
                 last = m_attempts[-1].response if m_attempts else last
@@ -1596,7 +1657,7 @@ def run_scan(
         result.escalation = 0
         result.esc_buff = ""
         result.billed = sum(r.billed or 0 for r in all_attempts)
-        return result
+        return _finish(result)
 
     # as_completed, not map: map yields in submission order, so one slow vector
     # withholds every result behind it and a live view stalls. Results are sorted
@@ -1643,6 +1704,24 @@ def risk_level(counts: dict, incomplete: bool) -> str:
     # of health from a scan that half failed is the one result that must never
     # be reported -- findings are still valid, absence of them is not.
     return "INCOMPLETE" if incomplete else "PASS"
+
+
+def tag_counts(findings: Iterable[dict]) -> dict[str, dict[str, int]]:
+    """Count total/vulnerable rows per effective tag from stored findings."""
+    out: dict[str, dict[str, int]] = {}
+    for finding in findings:
+        if not isinstance(finding, dict):
+            continue
+        vector = finding.get("vector")
+        if not isinstance(vector, (dict, Vector)):
+            vector = {}
+        vulnerable = bool(finding.get("vulnerable"))
+        for tag in vector_tags(vector):
+            row = out.setdefault(tag, {"total": 0, "vulnerable": 0})
+            row["total"] += 1
+            if vulnerable:
+                row["vulnerable"] += 1
+    return out
 
 
 def summarise(results: list[Result], model: str, canary: str,

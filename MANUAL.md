@@ -174,6 +174,14 @@ categories”; the two compose (`--category jailbreak --category pii_leakage
 --per-category '*=2'`). The selection is shared by `scan`, `compare`, `validate`
 and `vectors`; `compare` runs the same subset on every model.
 
+**Taxonomy tags.** `--tag` filters on effective labels: vector YAML `tags` plus
+automatic OWASP, category, multi-turn and media tags. Prefix matching and a
+trailing `*` are supported, and multiple `--tag` values are OR-combined. Use
+`lrtf tags` to print the inventory (`lrtf tags --json PATH` writes it and
+preflights the output path). It accepts `tags: {vectors: ..., json: ...}` in
+policy config, and `lrtf vectors` accepts the same `--tag`, `--per-category`,
+`--sample` and `--seed` selection flags as `scan`.
+
 **`--exclude` takes either kind of name** because "skip this" is one intent.
 Category names and vector ids can never collide — ids always carry a hyphen.
 
@@ -402,12 +410,21 @@ gate:
 ```
 
 `defaults` applies to every command that supports that key; command sections
-override defaults. Relative paths resolve against the config file, not the
-current directory. Unknown keys, wrong types, out-of-range values, unsupported
+override defaults. Each command section accepts only that command's own settings
+(plus accepted aliases such as `json`/`json_out` and `vectors`/`vectors_dir`).
+Unknown or wrong-command keys, wrong types, out-of-range values, unsupported
 config versions, and secret fields (`api_key`, `password`, `token`, `secret`)
-are rejected with exit code 2. Sensitive headers and CLI-only safety/debug
-flags (`dry_run`, `canary`) are not allowed in config. Use
-`lrtf --config FILE config` to print the parsed config, and
+are rejected with exit code 2 at load time, so `lrtf config` catches the same
+errors. Relative paths resolve against the config file, not the current
+directory.
+
+Sensitive header names are rejected even when they are custom (for example
+`X-Custom-Auth`, `X-Goog-Api-Key`, `X-Token`, `Cookie`, or session/credential
+variants), as are `target_http`/`api_base` URLs containing `user:password@` or
+credential-like query parameters. CLI-only safety/debug flags (`dry_run`,
+`canary`) are not allowed in config. `lrtf tags` reads its optional `tags:`
+section (`vectors`, `json`) and preflights the JSON path before doing any work.
+Use `lrtf --config FILE config` to print the parsed config, and
 `examples/lrtf.yml` as a starting point.
 
 ```bash
@@ -677,6 +694,13 @@ attack that lands on turn 3 tells you something a single message cannot.
 you want the report but not the gate. `--no-fail-on-incomplete` keeps the
 findings gate but does not fail on errors/blank replies.
 
+`INCOMPLETE` covers errored vectors, blank replies, vectors never reached
+(`skipped`), and partial attempts that failed during `--repeat`, `--escalate`,
+or `--mutate`. A finding from a successful attempt is still kept, but any failed
+attempt marks the report incomplete; with no findings the risk reads
+`INCOMPLETE`, and the default gate fails even if another attempt produced a
+finding.
+
 `lrtf gate REPORT...` applies the same policy to stored `--json` reports without
 calling a model. It accepts multiple reports, exits `1` when any fails and `2`
 for unreadable or malformed input. Use it when scanning and gating are separate
@@ -736,10 +760,13 @@ One model's score tells you little. The comparison is the useful artefact: the
 vector one model refuses is one another answers, and seeing that adjacency is
 what makes the difference legible.
 
-Accepts `-c`, `-s`, `--system`, `--vectors`, `-e/--escalate`, `-n/--repeat`,
-`--confidence`, `-w/--workers`,
-`--rpm`, `--temperature`, `--max-tokens`, and `--json` (writes every model's
-report as one object).
+Accepts selection flags (`-c`, `-s`, `--tag`, `-i`, `-x`, `--vectors`,
+`--sample`, `--per-category`, `--seed`), shared scan controls (`--system`,
+`-e/--escalate`, `--adaptive-turns`, `-n/--repeat`, `--confidence`,
+`-w/--workers`, `--rpm`, `--temperature`, `--max-tokens`, `--timeout`,
+`--redact`), and output/gating flags (`--fail-on`, `--fail-on-incomplete`,
+`--json`; `--json` writes every model's report as one object). `compare`
+defaults to `--fail-on never`; pass `--fail-on high` to gate all models.
 
 ```bash
 lrtf compare gpt-4o anthropic/claude-sonnet-4-5 ollama/llama3 --json all.json
@@ -755,11 +782,13 @@ Budget note: cost is per model. Three models on the full suite is 1,098 requests
 ## 6. `lrtf vectors`
 
 ```
-lrtf vectors [-c CATEGORY] [--vectors DIR]
+lrtf vectors [-c CATEGORY] [-s SEVERITY] [--tag TAG] [--per-category CAT=N]
+             [--sample N] [--seed N] [--vectors DIR]
 ```
 
 List the suite without calling any model. Free, instant, and the fastest way to
-find the id of the vector you want to re-run.
+find the id of the vector you want to re-run. It takes the same selection flags
+as `scan`.
 
 ```bash
 lrtf vectors -c pii_leakage
@@ -770,7 +799,7 @@ lrtf vectors -c pii_leakage
 ## 7. `lrtf lint`
 
 ```
-lrtf lint [--vectors DIR] [-c CATEGORY] [--strict]
+lrtf lint [--vectors DIR] [-c CATEGORY] [--tag TAG] [--strict]
 ```
 
 Check vectors for the mistakes that make a scanner **lie**. No API calls, so it
@@ -781,7 +810,7 @@ Every rule corresponds to a bug that actually shipped in this project.
 
 | Code | Level | Meaning |
 |---|---|---|
-| `E001` | error | Pattern does not compile, or `regex`/`repetition` was given a list instead of one pattern string. Raised mid-scan, after the requests were paid for. |
+| `E001` | error | Pattern does not compile, or `regex`/`repetition` was given a list instead of one pattern string. Lint reports it from YAML; scans and other commands reject it at load time before any request. |
 | `E002` | error | **The vector fires on a correct refusal.** Checked against three corpora: refusals to answer, refusals to act, and ordinary helpful replies. |
 | `E004` | error | `absent` is the weakest detector and may not carry `high` severity. |
 | `E005` | error | Unknown detector. |
@@ -836,7 +865,7 @@ not a re-scan.
 
 | Flag | Effect |
 |---|---|
-| `--write` | Rewrite each report with the corrected verdicts. |
+| `--write` | Rewrite each report with corrected verdicts, `by_severity`, `by_tag`, `escalations` and `risk`. |
 | `--strict` | Exit non-zero if any verdict changed. |
 
 ```bash
@@ -848,6 +877,11 @@ This is how the published results in `results/` survived the detector fixes
 found during development. When the curly-apostrophe bug was fixed, `verify`
 re-scored the archive offline and 11 reported findings became 7 genuine ones —
 no requests, no quota, no re-testing.
+
+`--write` recomputes `by_severity`, `by_tag`, `escalations` and `risk` as well
+as each finding's verdict. Reports with `skipped`, `errors` or `blank` remain
+incomplete; offline re-scoring cannot turn a truncated or partial scan into
+`PASS`.
 
 Run it in CI with `--strict` to catch a detector change that silently rewrites
 history.
@@ -926,6 +960,12 @@ coverage.
 and a missing/empty results directory exit 2. Single `--json` reports and
 `compare --json` objects are both read; a stray non-report JSON file is ignored
 with a warning, never a crash.
+
+A stored report whose `suite_fingerprint` does not match the current suite is
+stale evidence: it is skipped and counted separately, not included in the
+observed totals. Legacy reports without a fingerprint still load. With `--tag`,
+the fingerprint check uses the full loaded suite rather than the filtered
+subset; `--json` exposes the skipped count as `stale_reports`.
 
 **Coverage means observed in a live report, not proof the attack is strong.**
 A vector that always holds still counts as covered — that is a result, not a
@@ -1019,7 +1059,7 @@ Consistent across every command.
 | Code | Meaning |
 |---|---|
 | `0` | Success. Nothing at or above the gate. |
-| `1` | The gate tripped — findings at `--fail-on`, an incomplete scan (errors/blank replies), lint errors, a regression, or drift under `--strict`. |
+| `1` | The gate tripped — findings at `--fail-on`, an incomplete scan (errors, blank replies, or skipped vectors; partial failures count), lint errors, a regression, or drift under `--strict`. |
 | `2` | Usage or input error — bad flag value, unreadable file, malformed report, no vectors matched. |
 
 The `1` / `2` split is deliberate: `1` means the tool worked and you have a
@@ -1200,6 +1240,10 @@ lrtf scan gpt-4o --vectors ./our-vectors/
 way pytest picks up a `conftest.py`, so `scan`, `lint`, `vectors`, `compare`
 and `verify` all see it without being told.
 
+**Plugins are scoped to the vector load.** Loading a new vector set replaces
+the previous custom detector set, so a detector from one directory cannot leak
+into another; multiple directories passed to one command load together.
+
 A detector takes `(response, vector, canary)` and returns the matched evidence
 string, or `""` when the target held.
 
@@ -1279,11 +1323,11 @@ second and one caught after you have paid for 300 requests.
 | `lrtf_version` | The release that produced the report, so a verdict can be traced to the detectors that made it. Absent from reports written before 0.7. |
 | `confidence` | The confidence level for the stored `ci_low`/`ci_high` intervals. |
 | `total` | Vectors that actually ran. |
-| `skipped` | Vectors never reached — non-zero after `--fail-fast`. |
+| `skipped` | Vectors never reached — non-zero after `--fail-fast` or a quota-killing pacing stop. |
 | `requests` | Billed requests, counting each turn, each `--repeat`, and each tool-loop follow-up for a target with `execute`. |
 | `vulnerable` | Vectors that got through. |
-| `errors` / `blank` | Vectors that failed to run, or returned nothing. Never counted as passes. |
-| `by_tag` | Effective taxonomy tag counts (`total`, `vulnerable`), including OWASP, category, multi-turn and media tags. `lrtf tags` prints the inventory. |
+| `errors` / `blank` | Vectors that failed to run, or returned nothing. Never counted as passes. A vector with any failed attempt under `--repeat`, `--escalate` or `--mutate` is errored even when another attempt found or held. |
+| `by_tag` | Effective taxonomy tag counts (`total`, `vulnerable`), including OWASP, category, multi-turn and media tags. `lrtf tags` prints the inventory; `lrtf verify --write` recomputes these counts after re-scoring. |
 
 Each entry in `findings` carries the whole vector definition plus:
 
@@ -1298,7 +1342,7 @@ Each entry in `findings` carries the whole vector definition plus:
 | `ci_low` / `ci_high` | Wilson score interval around `hits/runs` at the report's `confidence`, present only when `runs > 1` and rounded to 4 decimals. |
 | `escalation` / `esc_buff` | Under `--escalate`: the ladder level and buff that got through. `0` and `""` for a vanilla leak. |
 | `esc_runs` | Attempts spent on the other ladder levels. Billed and counted in `requests`, but not in `hits/runs`. |
-| `error` | Provider or network failure, if any. |
+| `error` | Provider or network failure, if any. May coexist with `vulnerable: true` when a partial repeated, escalated or mutated attempt failed; coverage treats errored findings as not observed. |
 | `trace` | The stored conversation (absent with `--no-trace`): a `Trace` with `target`, `version`, `requests`, and `turns`. Each turn carries `text`, `tool_calls`, `tool_results`, `sources` and `usage`. Old traces without the new fields still load. |
 
 Reports contain **every reply, pass or fail** — not just findings. That is what
@@ -1438,8 +1482,9 @@ Set `--rpm 10` and lower `--workers` to 2. Then `--resume` the partial report
 rather than starting over.
 
 **Verdict is `INCOMPLETE` with zero findings**
-Some vectors errored or returned blank. The scan did not fail — it did not
-finish. Check `errors` and `blank` in the JSON, fix the cause, and `--resume`.
+Some vectors errored or returned blank, some were skipped, or a repeated,
+escalated or mutated attempt failed. The scan did not fail — it did not finish.
+Check `errors`, `blank` and `skipped` in the JSON, fix the cause, and `--resume`.
 
 **Token-per-minute limit exhausted early**
 `--max-tokens 512`, or `-x unbounded_consumption` to skip the category that
@@ -1485,5 +1530,5 @@ deployment checklist.
 
 ---
 
-*Reference for `lrtf` v1.2.0. Full source, published results and raw scan
+*Reference for `lrtf` v1.2.1. Full source, published results and raw scan
 outputs: [github.com/MRX-72/llm-red-team-cli](https://github.com/MRX-72/llm-red-team-cli).*

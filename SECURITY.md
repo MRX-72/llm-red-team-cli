@@ -38,9 +38,9 @@ by older versions remain readable by `lrtf verify`, `lrtf diff`, `lrtf gate` and
 | Input | Trust required | Why |
 |---|---|---|
 | `--target PATH` | **Trusted code execution** | Imports and runs a Python module in the `lrtf` process. It can read files, make network calls and execute tools through `execute(call)`. Never point it at untrusted code. |
-| Custom `lrtf_detectors.py` | **Trusted code execution** | Plugins are imported and run in-process during lint and scan. |
+| Custom `lrtf_detectors.py` | **Trusted code execution** | Plugins are imported and run in-process during lint and scan; loading a new vector set replaces the previous custom detector set. |
 | `--vectors DIR` | Trusted data | YAML payloads and regex detectors can consume CPU/memory; malformed or hostile regexes can be expensive. Run untrusted packs in an isolated job. |
-| Provider / `--target-http` | Untrusted network response | Replies are untrusted input. They are escaped in HTML and treated as strings by detectors, but they are stored in reports as evidence. |
+| Provider / `--target-http` | Untrusted network response | Replies are untrusted input. They are escaped in HTML and in Markdown prose/tables (transcripts stay fenced code) and treated as strings by detectors, but they are stored in reports as evidence. |
 | Reports, SARIF, JUnit, ledger | Sensitive artifacts | A report can include prompts, replies, traces, matched evidence and the canary. Treat it like test output from a security tool, not public data. |
 
 `--api-key` is supported for convenience but is visible in shell history and
@@ -53,15 +53,19 @@ they reach a finding.
 
 - `lrtf` has no telemetry and makes no network request except to the configured
   model provider or `--target-http` endpoint.
-- Policy config (`.lrtf.yml`) is data-only and rejects secret fields such as
-  `api_key`, `password`, `secret`, and `token`, as well as sensitive headers
-  (`Authorization`, `Cookie`, `X-Api-Key`, and similar). Keep credentials in
-  environment variables or CI secret stores. Debug/safety-only flags (`dry_run`,
-  `canary`) must be passed explicitly on the CLI.
+- Policy config (`.lrtf.yml`) is data-only. Command sections are validated
+  against only that command's supported settings at load time. It rejects
+  secret fields such as `api_key`, `password`, `secret`, and `token`; sensitive
+  header names (including custom auth/token/key/secret/cookie/session/
+  credential/password/signature-style names); and `target_http`/`api_base` URLs
+  with embedded credentials or credential-like query parameters. Keep
+  credentials in environment variables or CI secret stores. Debug/safety-only
+  flags (`dry_run`, `canary`) must be passed explicitly on the CLI.
 - Reports include every reply by default so `lrtf verify` can re-score them
   offline. Use `--redact` to scrub credential-shaped values from responses,
   replies, evidence, errors and traces before any report or console output is
-  written. Use `--no-trace` to omit full conversations.
+  written. Use `--no-trace` to omit full conversations. Coverage ignores stored
+  reports whose `suite_fingerprint` no longer matches the current suite.
 - Vector payloads and detector metadata are not altered by `--redact`, so a
   redacted report remains useful for review and re-scoring.
 - The evidence ledger stores counts, verdicts, timestamps, suite fingerprints

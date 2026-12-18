@@ -106,3 +106,22 @@ def test_a_malformed_plugin_is_rejected_clearly(tmp_path, registry):
 
 def test_the_built_in_suite_needs_no_plugin(registry):
     assert engine.load_detectors([engine.VECTOR_DIR]) == []
+
+
+def test_plugin_detectors_do_not_leak_between_vector_directories(tmp_path, registry):
+    """Loading directory B must not silently inherit a detector registered by
+    directory A earlier in the same process."""
+    a = tmp_path / "a"
+    b = tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    (a / "lrtf_detectors.py").write_text(PLUGIN)
+    (a / "v.yaml").write_text(VECTOR)
+    (b / "v.yaml").write_text(
+        VECTOR.replace("own-001", "own-002").replace("detect: luhn",
+                                                      "detect: luhn"))
+    engine.load_vectors(str(a))
+    assert "luhn" in engine.DETECTORS
+    with pytest.raises(ValueError, match="unknown detector 'luhn'"):
+        engine.load_vectors(str(b))
+    assert "luhn" not in engine.DETECTORS

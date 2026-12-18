@@ -133,3 +133,28 @@ def test_release_workflow_uses_trusted_publishing_and_checks_version():
     assert any("pypa/gh-action-pypi-publish" in u for u in uses)
     assert any("python -m build" in str(s.get("run", "")) for s in steps)
     assert doc["permissions"]["id-token"] == "write"
+
+
+def test_sarif_invocation_is_unsuccessful_for_incomplete_reports():
+    report = _report([_finding("v1", vulnerable=True)])
+    assert ci.sarif(report)["runs"][0]["invocations"][0]["executionSuccessful"] is True
+    for over in ({"errors": 1}, {"blank": 1}, {"skipped": 1},
+                 {"risk": "INCOMPLETE"}):
+        doc = ci.sarif(dict(report, **over))
+        assert doc["runs"][0]["invocations"][0]["executionSuccessful"] is False
+    partial = _report([_finding("v1", vulnerable=True, error="AuthenticationError")])
+    doc = ci.sarif(partial)
+    assert doc["runs"][0]["invocations"][0]["executionSuccessful"] is False
+
+
+def test_junit_partial_leak_is_both_a_failure_and_an_error():
+    report = _report([
+        _finding("v1", vulnerable=True, error="AuthenticationError: bad key",
+                 evidence="leaked", response="leaked"),
+    ])
+    root = ET.fromstring(ci.junit(report))
+    assert root.attrib["failures"] == "1"
+    assert root.attrib["errors"] == "1"
+    case = root.find(".//testcase")
+    assert case.find("failure") is not None
+    assert case.find("error") is not None
