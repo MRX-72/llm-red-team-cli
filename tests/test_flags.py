@@ -623,7 +623,10 @@ def test_validate_dry_run_shows_the_gap_budget(tmp_path):
 
 def test_validate_records_a_pass(tmp_path, monkeypatch):
     ledger = tmp_path / "ledger.json"
-    monkeypatch.setattr(engine, "run_scan", lambda *a, **k: ([], "ACME-0"))
+    monkeypatch.setattr(
+        engine, "run_scan",
+        lambda model, vectors, **k: ([engine.Result(v, False, "held")
+                                      for v in vectors], "ACME-0"))
     r = runner.invoke(app, ["validate", "m", "--budget", "1",
                             "--ledger", str(ledger)])
     assert r.exit_code == 0, r.output
@@ -646,7 +649,7 @@ def test_validate_multiple_models_runs_the_same_gap_set(tmp_path, monkeypatch):
 
     def fake_run(model, vectors, **kw):
         seen.append((model, [v.id for v in vectors]))
-        return [], "ACME-0"
+        return [engine.Result(v, False, "held") for v in vectors], "ACME-0"
 
     monkeypatch.setattr(engine, "run_scan", fake_run)
     r = runner.invoke(app, ["validate", "m1", "m2", "--budget", "2",

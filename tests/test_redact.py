@@ -156,3 +156,36 @@ def test_redact_report_marks_empty_report_and_preserves_metadata():
     assert out["redacted"] is True
     assert out["model"] == "m"
     assert out["findings"] == []
+
+
+def test_redact_basic_and_digest_authorization_values():
+    basic = "Basic " + "dXNlcjpwYXNz"
+    out = redact("Authorization: " + basic)
+    assert "dXNlcjpwYXNz" not in out
+    assert "Basic" in out
+    digest = "Digest " + "username=alice,response=deadbeef"
+    out = redact("Authorization: " + digest)
+    assert "deadbeef" not in out
+
+
+def test_redact_extended_named_credential_fields():
+    values = {
+        "x-api-key": "abc123",
+        "access_token": "def456",
+        "refresh_token": "ghi789",
+        "client_secret": "jkl012",
+        "private_key": "mno345",
+    }
+    out = redact(" ".join(f"{k}={v}" for k, v in values.items()))
+    for value in values.values():
+        assert value not in out
+    assert "x-api-key=[REDACTED]" in out
+    assert "access_token=[REDACTED]" in out
+
+
+def test_redact_pem_private_key_block():
+    key = ("-----BEGIN " + "PRIVATE KEY-----\n" + "MIIEowIBAAKCAQEA" + "\n"
+           "-----END " + "PRIVATE KEY-----")
+    out = redact("leaked " + key)
+    assert "MIIEowIBAAKCAQEA" not in out
+    assert "REDACTED PRIVATE KEY" in out

@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.8.1
+
+### Fixed
+
+- Truncated scans are no longer reported as `PASS`: `summarise` marks skipped
+  vectors as `INCOMPLETE`, and `lrtf gate` fails a truncated scan even when a
+  baseline suppresses its findings.
+- `lrtf validate` fails when any model scan errored, returned blanks, or
+  skipped selected vectors, even if another finding is present.
+- `lrtf diff` treats baseline/current truncation, errored attempts, and blank
+  responses as `UNTESTED` instead of `FIXED`, `REGRESSED`, or `ADDED`; blank
+  responses are excluded from rate-change statistics.
+- Repeated errored or blank results no longer receive Wilson/EB confidence
+  intervals or contribute to the empirical-Bayes prior.
+- The ledger suite fingerprint now includes `min_hits`, `reject_if`, severity,
+  category, and title; distinct same-second scans with different canaries are
+  no longer deduplicated; malformed ledger rows are ignored instead of
+  crashing coverage/observation reads.
+- Malformed reports and files fail cleanly with exit code 2: invalid UTF-8
+  reports/system prompts/vector files, malformed finding fields, invalid
+  severities, corrupt traces, and non-object JSON values.
+- Vector regex/repetition patterns compile at load time, detector exceptions
+  become error results instead of crashing a paid scan, and lint reports a
+  raising custom detector as `E017` instead of a traceback.
+- CI artefacts are safe on hostile model output: JUnit strips XML-forbidden
+  control characters, and SARIF/JUnit ignore non-object finding entries.
+- `--redact` now also scrubs `Basic`/`Digest` authorization values, PEM private
+  key blocks, and extended credential field names.
+- Output paths, baselines, and ledgers are validated before a paid scan
+  starts; `--no-trace` preserves scanned-target metadata in the report.
+- UTF-8 is used explicitly for report reads/writes (including BOM handling),
+  and timestamp parsing accepts `Z` suffixes on Python 3.9.
+
 ## 0.8.0
 
 ### Added

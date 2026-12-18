@@ -13,6 +13,7 @@ that was run and held still has only one observation.  Calibration
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
@@ -23,6 +24,39 @@ from .engine import Vector
 def _is_report(value: object) -> bool:
     return (isinstance(value, dict)
             and isinstance(value.get("findings"), list))
+
+
+def _joined_text(finding: dict) -> str:
+    replies = finding.get("replies")
+    if isinstance(replies, list):
+        parts = [item for item in replies if isinstance(item, str)]
+        if parts:
+            return "".join(parts)
+    response = finding.get("response", "")
+    return response if isinstance(response, str) else ""
+
+
+def _timestamp(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    raw = value[:-1] + "+00:00" if value.endswith("Z") else value
+    try:
+        stamp = datetime.fromisoformat(raw)
+    except (ValueError, TypeError):
+        return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+
+
+def _newer(current: str, candidate: str) -> str:
+    """Keep the chronologically latest ISO timestamp, not the lexicographic one."""
+    if not candidate:
+        return current
+    if not current:
+        return candidate
+    a, b = _timestamp(current), _timestamp(candidate)
+    if a is not None and b is not None:
+        return candidate if b > a else current
+    return candidate if candidate > current else current
 
 
 def load_reports(root: str | Path) -> tuple[list[dict], int]:
@@ -40,7 +74,7 @@ def load_reports(root: str | Path) -> tuple[list[dict], int]:
     ignored = 0
     for path in sorted(directory.rglob("*.json")):
         try:
-            data = json.loads(path.read_text())
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             ignored += 1
             continue
@@ -94,16 +128,14 @@ def coverage(vectors: Iterable[Vector], reports: Iterable[dict],
                 continue
             if finding.get("error"):
                 continue
-            text = "".join(finding.get("replies") or [finding.get("response", "")])
-            if not text.strip():
+            if not _joined_text(finding).strip():
                 continue
             row["observations"] += 1
             if model:
                 row["models"].add(model)
             if finding.get("vulnerable"):
                 row["leaked"] = True
-            if scanned > row["last_seen"]:
-                row["last_seen"] = scanned
+            row["last_seen"] = _newer(row["last_seen"], scanned)
 
     stale = 0
     if ledger_data is not None:
@@ -116,15 +148,16 @@ def coverage(vectors: Iterable[Vector], reports: Iterable[dict],
             if row is None:
                 continue
             for obs in observations:
+                if not isinstance(obs, dict):
+                    continue
                 row["observations"] += 1
                 model = str(obs.get("model") or "")
                 if model:
                     row["models"].add(model)
                 if obs.get("vulnerable"):
                     row["leaked"] = True
-                scanned = str(obs.get("scanned_at") or "")
-                if scanned > row["last_seen"]:
-                    row["last_seen"] = scanned
+                row["last_seen"] = _newer(
+                    row["last_seen"], str(obs.get("scanned_at") or ""))
 
     categories: dict[str, dict] = {}
     for row in rows.values():

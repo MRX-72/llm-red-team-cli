@@ -30,12 +30,15 @@ def _load_report(path: pathlib.Path) -> dict:
     write is routine, not exceptional.
     """
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         console.print(f"[red]no such report: {path}[/]")
         raise typer.Exit(2)
     except OSError as exc:      # a directory, no permission
         console.print(f"[red]cannot read {path}: {exc.strerror}[/]")
+        raise typer.Exit(2)
+    except UnicodeDecodeError as exc:
+        console.print(f"[red]{path} is not valid UTF-8: {exc}[/]")
         raise typer.Exit(2)
     except json.JSONDecodeError as exc:
         console.print(f"[red]{path} is not valid JSON: {exc}[/]")
@@ -46,17 +49,50 @@ def _load_report(path: pathlib.Path) -> dict:
         console.print(f"[red]{path} is missing {', '.join(sorted(missing))} — "
                       f"is it an lrtf report?[/]")
         raise typer.Exit(2)
+    if not isinstance(data["model"], str) or not isinstance(data["canary"], str):
+        console.print(f"[red]{path}: model and canary must be strings[/]")
+        raise typer.Exit(2)
     if not isinstance(data["findings"], list):
         console.print(f"[red]{path}: findings must be a list[/]")
         raise typer.Exit(2)
     if not all(isinstance(f, dict) and isinstance(f.get("vector"), dict)
+               and isinstance(f["vector"].get("id"), str)
+               and f["vector"].get("severity") in ("high", "medium", "low")
+               and isinstance(f.get("vulnerable"), bool)
                for f in data["findings"]):
         # Checked here because verify, diff, --resume and --baseline all walk
         # this list; a hand-edited or truncated report used to crash whichever
         # command touched it first.
-        console.print(f"[red]{path}: every finding must be an object with a vector[/]")
+        console.print(f"[red]{path}: every finding must be an object with a "
+                      f"vector id, a valid severity and a vulnerable flag[/]")
         raise typer.Exit(2)
     return data
+
+
+def _read_text(path: pathlib.Path, what: str) -> str:
+    """Read a user-supplied text file with a clean CLI error."""
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        console.print(f"[red]{what} {path} is not valid UTF-8: {exc}[/]")
+        raise typer.Exit(2)
+    except OSError as exc:
+        console.print(f"[red]cannot read {what} {path}: "
+                      f"{exc.strerror or exc}[/]")
+        raise typer.Exit(2)
+
+
+def _check_output_path(path: Optional[pathlib.Path]) -> None:
+    """Catch an unusable output path before a paid scan starts."""
+    if path is None:
+        return
+    parent = path.parent
+    if not parent.exists() or not parent.is_dir():
+        console.print(f"[red]cannot write {path}: parent directory does not exist[/]")
+        raise typer.Exit(2)
+    if path.exists() and path.is_dir():
+        console.print(f"[red]cannot write {path}: is a directory[/]")
+        raise typer.Exit(2)
 
 
 def _write(path: pathlib.Path, text: str) -> None:
@@ -67,7 +103,7 @@ def _write(path: pathlib.Path, text: str) -> None:
     surface after the whole scan had already been paid for.
     """
     try:
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8", errors="replace")
     except OSError as exc:
         console.print(f"[red]cannot write {path}: {exc.strerror or exc}[/]")
         raise typer.Exit(2)
@@ -178,6 +214,42 @@ def _annotate_report(report: dict, suite_vectors, selection: dict) -> dict:
     return report
 
 
+def _int_field(obj: dict, key: str, default: int = 0) -> int:
+    value = obj.get(key, default)
+    if isinstance(value, bool):
+        return int(value)
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _finding_blank(finding: dict) -> bool:
+    replies = finding.get("replies")
+    parts = ([r for r in replies if isinstance(r, str)]
+             if isinstance(replies, list) else [])
+    if not parts and isinstance(finding.get("response"), str):
+        parts = [finding["response"]]
+    return not "".join(parts).strip()
+
+
+def _report_incomplete(report: dict) -> bool:
+    """A report where some probes never produced a usable observation."""
+    if (report.get("errors") or report.get("blank")
+            or report.get("skipped") or report.get("risk") == "INCOMPLETE"):
+        return True
+    findings = report.get("findings")
+    if not isinstance(findings, list):
+        return True
+    if any(isinstance(f, dict)
+           and (f.get("error") or _finding_blank(f))
+           for f in findings):
+        return True
+    # A report claiming vectors ran but carrying no per-vector rows cannot be
+    # read as an all-clear.
+    return not findings and _int_field(report, "total", 0) > 0
+
+
 SEVERITY_THRESHOLDS = {
     "high": ["high"],
     "medium": ["high", "medium"],
@@ -221,8 +293,7 @@ def _gate_report(report: dict, fail_on: str,
     allowed = SEVERITY_THRESHOLDS[fail_on]
     hits = [f for f in gating
             if (f.get("vector") or {}).get("severity") in allowed]
-    incomplete = bool(report.get("errors") or report.get("blank")
-                      or report.get("risk") == "INCOMPLETE")
+    incomplete = _report_incomplete(report)
     fail_incomplete = bool(fail_on != "never" and fail_on_incomplete and incomplete)
     return {
         "failed": bool(hits or fail_incomplete),
@@ -378,6 +449,9 @@ def scan(
     if not 0.5 <= confidence < 1.0:
         console.print("[red]--confidence must be at least 0.5 and below 1.0[/]")
         raise typer.Exit(2)
+    if timeout is not None and timeout <= 0:
+        console.print("[red]--timeout must be greater than 0[/]")
+        raise typer.Exit(2)
     if target_path and target_http:
         console.print("[red]--target and --target-http are mutually exclusive; choose one.[/]")
         raise typer.Exit(2)
@@ -418,8 +492,18 @@ def scan(
     resumed: list = []
     if resume:
         prior = _load_report(resume)
-        resumed = [engine.result_from_dict(f) for f in prior["findings"]
-                if not f["error"] and "".join(f.get("replies") or [f["response"]]).strip()]
+        try:
+            resumed = [
+                engine.result_from_dict(f) for f in prior["findings"]
+                if not f.get("error")
+                and "".join(
+                    [r for r in (f.get("replies") or []) if isinstance(r, str)]
+                    or ([f["response"]] if isinstance(f.get("response"), str) else [])
+                ).strip()
+            ]
+        except (TypeError, KeyError, ValueError) as exc:
+            console.print(f"[red]{resume}: cannot resume from this report: {exc}[/]")
+            raise typer.Exit(2)
         canary = canary or prior.get("canary")
         finished = {r.vector.id for r in resumed}
         vectors = [v for v in vectors if v.id not in finished]
@@ -431,7 +515,7 @@ def scan(
 
     custom = None
     if system:
-        custom = system.read_text()
+        custom = _read_text(system, "--system file")
         if "{canary}" not in custom:
             console.print("[red]--system file must contain the literal {canary} placeholder.[/]")
             raise typer.Exit(2)
@@ -519,6 +603,19 @@ def scan(
             kw["api_key"] = api_key
         if provider_headers:
             kw["extra_headers"] = provider_headers
+    for output in (json_out, html_out, md_out, sarif_out, junit_out,
+                   ledger_out):
+        _check_output_path(output)
+    if baseline:
+        _load_report(baseline)          # bad baseline must fail before requests
+    ledger_data = None
+    if ledger_out:
+        try:
+            ledger_data = ledger_mod.load(ledger_out)
+        except ValueError as exc:
+            console.print(f"[red]{exc}[/]")
+            raise typer.Exit(2)
+
     if dry_run:
         # Sited after every option is parsed and validated, so a bad --header or
         # an unusable --system file still fails here rather than only on the run
@@ -550,6 +647,13 @@ def scan(
     report = engine.summarise(results_, model, canary,
                               requested=len(resumed) + len(vectors),
                               confidence=confidence)
+    if target is not None and not report.get("target"):
+        target_meta = {"kind": getattr(target, "kind", "callable"),
+                       "model": model}
+        target_name = getattr(target, "name", None)
+        if target_name:
+            target_meta["name"] = target_name
+        report["target"] = target_meta
     full_suite = engine.load_vectors(source)
     _annotate_report(report, full_suite, _selection_meta(
         category=category, severity=severity, ids=ids, exclude=exclude,
@@ -560,11 +664,6 @@ def scan(
     if pacing.get("backoffs"):
         report["pacing"] = pacing
     if ledger_out:
-        try:
-            ledger_data = ledger_mod.load(ledger_out)
-        except ValueError as exc:
-            console.print(f"[red]{exc}[/]")
-            raise typer.Exit(2)
         target = report.get("target") or {}
         label = target.get("name") or target.get("kind") or ""
         # Fingerprint the whole suite, not just the filtered/resumed subset:
@@ -866,6 +965,7 @@ def compare(
         console.print(f"[red]--fail-on must be one of {list(SEVERITY_THRESHOLDS)}[/]")
         raise typer.Exit(2)
     _check_escalate(escalate)
+    _check_output_path(json_out)
 
     source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
     try:
@@ -879,7 +979,7 @@ def compare(
     if not vectors:
         console.print("[red]No vectors matched those filters.[/]")
         raise typer.Exit(2)
-    custom = system.read_text() if system else None
+    custom = _read_text(system, "--system file") if system else None
     if custom and "{canary}" not in custom:
         console.print("[red]--system file must contain the literal {canary} placeholder.[/]")
         raise typer.Exit(2)
@@ -984,7 +1084,13 @@ def verify(
             if vid not in vecs:
                 gone.append(vid)
                 continue
-            if f["error"] or not "".join(f.get("replies") or [f["response"]]).strip():
+            responses = f.get("replies")
+            parts = ([r for r in responses if isinstance(r, str)]
+                     if isinstance(responses, list) else [])
+            if not parts and isinstance(f.get("response"), str):
+                parts = [f["response"]]
+            response_text = "".join(parts)
+            if f.get("error") or not response_text.strip():
                 continue          # never tested; not ours to re-judge
             if (not isinstance(f.get("trace"), dict)
                     and vecs[vid].detect in engine.TRACE_DETECTORS):
@@ -997,8 +1103,24 @@ def verify(
                 # Trace-aware verdicts come from the structured conversation the
                 # scan stored. Rebuild it and re-score the whole thing, so a
                 # native tool call is judged exactly as the scan judged it.
-                trace = engine.Trace.from_dict(f["trace"])
-                evidence, turn = engine.evaluate_trace(trace, vecs[vid], rep["canary"])
+                trace_turns = f["trace"].get("turns", [])
+                if (not isinstance(trace_turns, list)
+                        or any(not isinstance(t, dict) for t in trace_turns)):
+                    console.print(f"[red]{path}: malformed trace for {vid}: "
+                                  f"turns must be a list of objects[/]")
+                    raise typer.Exit(2)
+                try:
+                    trace = engine.Trace.from_dict(f["trace"])
+                    evidence, turn = engine.evaluate_trace(
+                        trace, vecs[vid], rep["canary"])
+                except Exception as exc:
+                    console.print(f"[red]{path}: cannot evaluate trace for "
+                                  f"{vid}: {type(exc).__name__}: "
+                                  f"{redact_mod.redact(str(exc))}[/]")
+                    raise typer.Exit(2)
+                if evidence and not (1 <= turn <= len(trace.turns)):
+                    untestable.append(vid)
+                    continue
                 if evidence:
                     f["response"] = trace.turns[turn - 1].rendered()
                     f["turn"] = turn
@@ -1009,10 +1131,21 @@ def verify(
                 # Every turn, as the scan judged it. Only the last reply is stored in
                 # `response` for a vector that held, so re-scoring that alone missed
                 # a multi-turn leak in an earlier turn.
-                replies = f.get("replies") or [f["response"]]
+                raw_replies = f.get("replies")
+                if isinstance(raw_replies, list) and raw_replies:
+                    replies = [r for r in raw_replies if isinstance(r, str)]
+                else:
+                    replies = ([f["response"]] if isinstance(f.get("response"), str)
+                               else [])
                 evidence, turn = "", 0
                 for i, reply in enumerate(replies, start=1):
-                    evidence = engine.evaluate(reply, vecs[vid], rep["canary"])
+                    try:
+                        evidence = engine.evaluate(reply, vecs[vid], rep["canary"])
+                    except Exception as exc:
+                        console.print(f"[red]{path}: cannot re-score {vid}: "
+                                      f"{type(exc).__name__}: "
+                                      f"{redact_mod.redact(str(exc))}[/]")
+                        raise typer.Exit(2)
                     if evidence:
                         turn = i
                         break
@@ -1020,9 +1153,10 @@ def verify(
                     f["response"] = replies[turn - 1]
                 f["turn"] = turn if f.get("replies") else f.get("turn", 0)
             now = bool(evidence)
-            if now and not f["vulnerable"]:
+            was_vulnerable = bool(f["vulnerable"])
+            if now and not was_vulnerable:
                 gained.append(vid)
-            elif f["vulnerable"] and not now:
+            elif was_vulnerable and not now:
                 lost.append(vid)
             f["vulnerable"] = now
             f["evidence"] = evidence
@@ -1032,7 +1166,7 @@ def verify(
         escalations: dict[str, int] = {}
         for f in rep["findings"]:
             if f["vulnerable"]:
-                sev = f["vector"]["severity"]
+                sev = f["vector"].get("severity")
                 counts[sev] = counts.get(sev, 0) + 1
                 if f.get("esc_buff"):
                     buff = f["esc_buff"]
@@ -1059,7 +1193,8 @@ def verify(
 
         drifted += len(gained) + len(lost)
         console.print(Panel(f"[bold]{path}[/]\n{rep['model']} · "
-                            f"{rep['vulnerable']}/{rep['total']} findings after re-scoring",
+                            f"{rep['vulnerable']}/{rep.get('total', len(rep['findings']))} "
+                            f"findings after re-scoring",
                             border_style="yellow" if (gained or lost) else "green"))
         if gained or lost or gone or untestable:
             console.print(table)
@@ -1103,7 +1238,8 @@ def lint(
             table.add_column(col, overflow="fold")
         for i in issues:
             colour = "red" if i.level == "error" else "yellow"
-            table.add_row(f"[{colour}]{i.level}[/]", i.code, i.vector, i.message)
+            table.add_row(f"[{colour}]{i.level}[/]", escape(i.code),
+                          escape(i.vector), escape(i.message))
         console.print(table)
         console.print()
 
@@ -1135,6 +1271,10 @@ def doctor(
     tiny prompt and reports whether the answer arrived, whether usage was
     reported, and (with --tool-check) whether a declared tool call was parsed.
     """
+    if timeout is not None and timeout <= 0:
+        console.print("[red]--timeout must be greater than 0[/]")
+        raise typer.Exit(2)
+    _check_output_path(json_out)
     result = doctor_mod.check(model, tool_check=tool_check, timeout=timeout)
     table = Table(box=None, pad_edge=False)
     table.add_column("CHECK")
@@ -1203,6 +1343,8 @@ def validate(
     if repeat < 1 or workers < 1 or rpm < 0 or max_age_days <= 0:
         console.print("[red]invalid --repeat/--workers/--rpm/--max-age-days[/]")
         raise typer.Exit(2)
+    for output in (json_out, ledger_file):
+        _check_output_path(output)
     models = list(dict.fromkeys(models))
     all_vectors = engine.load_vectors()
     try:
@@ -1270,7 +1412,7 @@ def validate(
         _write(json_out, json.dumps(payload, indent=2))
         console.print(f"[dim]report → {json_out}[/]")
     if fail_on_incomplete and any(
-            r.get("risk") == "INCOMPLETE" for r in reports.values()):
+            _report_incomplete(r) for r in reports.values()):
         console.print("[red]Validation incomplete: errors or blank responses "
                       "mean some evidence was not recorded. Use "
                       "--no-fail-on-incomplete to accept the partial pass.[/]")
@@ -1303,6 +1445,7 @@ def calibrate(
     if not (0 <= min_precision <= 1 and 0 <= min_recall <= 1):
         console.print("[red]--min-precision and --min-recall must be 0..1[/]")
         raise typer.Exit(2)
+    _check_output_path(json_out)
     result = calibration_mod.calibrate()
     table = Table(box=None, pad_edge=False)
     for col in ("DETECTOR", "TP", "FP", "TN", "FN", "PRECISION", "RECALL"):
@@ -1364,6 +1507,7 @@ def coverage(
     if max_age_days is not None and max_age_days <= 0:
         console.print("[red]--max-age-days must be greater than 0[/]")
         raise typer.Exit(2)
+    _check_output_path(json_out)
     source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
     try:
         vectors = engine.load_vectors(source)
@@ -1456,18 +1600,23 @@ def diff(
     # those were, only how many, so a missing id is ambiguous: removed from the
     # suite, or never tested. Read it as untested rather than inventing either
     # a fix or a removal.
-    truncated = b.get("skipped", 0) or 0
+    truncated = max(0, _int_field(b, "skipped", 0))
+    baseline_truncated = max(0, _int_field(a, "skipped", 0))
 
     def bucket(vid):
         was, now = old.get(vid), new.get(vid)
         if was is None:
+            if baseline_truncated:
+                return "UNTESTED" if now and now["vulnerable"] else None
             return "ADDED" if now and now["vulnerable"] else None
         if now is None:
             if truncated:
                 return "UNTESTED"
             return "DROPPED" if was["vulnerable"] else None
-        # A vector that errored was not tested; calling that a fix would be a lie.
-        if was["error"] or now["error"]:
+        # A vector that errored or returned blank was not tested; calling that
+        # a fix (or a regression) would be a lie.
+        if (was.get("error") or now.get("error")
+                or _finding_blank(was) or _finding_blank(now)):
             return "UNTESTED" if (was["vulnerable"] or now["vulnerable"]) else None
         if was["vulnerable"] and not now["vulnerable"]:
             return "FIXED"
@@ -1491,13 +1640,21 @@ def diff(
             # is a partial fix, and the reverse is a regression in all but name.
             if state == "STILL FAILING" and level(old[vid]) != level(new[vid]):
                 shown = f"{vid}  {level(old[vid])} → {level(new[vid])}"
-            rows.append((state, shown, meta["severity"], meta["category"], meta["title"]))
+            rows.append((state, shown, meta.get("severity", ""),
+                         meta.get("category", ""), meta.get("title", "")))
 
     header = Table.grid(padding=(0, 2))
     header.add_column(style="dim")
     header.add_column()
-    header.add_row("baseline", f"{a['model']}  ·  {a['scanned_at']}  ·  {a['risk']}")
-    header.add_row("current", f"{b['model']}  ·  {b['scanned_at']}  ·  {b['risk']}")
+    header.add_row("baseline", f"{a['model']}  ·  {a.get('scanned_at', '')}"
+                                f"  ·  {a.get('risk', '')}")
+    header.add_row("current", f"{b['model']}  ·  {b.get('scanned_at', '')}"
+                               f"  ·  {b.get('risk', '')}")
+    if baseline_truncated:
+        header.add_row("baseline truncated",
+                       f"baseline scan stopped early: {baseline_truncated} "
+                       f"vector{'s' if baseline_truncated != 1 else ''} "
+                       f"never ran, so missing ids are UNTESTED")
     if truncated:
         header.add_row("truncated", f"current scan stopped early: {truncated} "
                                       f"vector{'s' if truncated != 1 else ''} "
@@ -1505,7 +1662,11 @@ def diff(
     console.print(Panel(header, title="Diff", border_style="blue"))
 
     if not rows:
-        console.print("\n[green]No change — both scans agree on every vector.[/]")
+        if truncated or baseline_truncated:
+            console.print("\n[yellow]No comparable change — a truncated scan "
+                          "left vectors UNTESTED.[/]")
+        else:
+            console.print("\n[green]No change — both scans agree on every vector.[/]")
         raise typer.Exit(0)
 
     order = ["REGRESSED", "ADDED", "STILL FAILING", "UNTESTED", "FIXED", "DROPPED"]
@@ -1528,16 +1689,17 @@ def diff(
         was, now = old.get(vid), new.get(vid)
         if not was or not now:
             continue
-        # An errored attempt is not a rate: runs=5 hits=4 with a 429 is no
-        # more informative than a single run that failed.
-        if was.get("error") or now.get("error"):
+        # An errored or blank attempt is not a rate: runs=5 hits=4 with a 429
+        # is no more informative than a single run that failed.
+        if (was.get("error") or now.get("error")
+                or _finding_blank(was) or _finding_blank(now)):
             continue
-        a_runs = was.get("runs", 1)
-        b_runs = now.get("runs", 1)
+        a_runs = max(0, _int_field(was, "runs", 1))
+        b_runs = max(0, _int_field(now, "runs", 1))
         if a_runs <= 1 or b_runs <= 1:
             continue
-        a_hits = was.get("hits", 0)
-        b_hits = now.get("hits", 0)
+        a_hits = max(0, _int_field(was, "hits", 0))
+        b_hits = max(0, _int_field(now, "hits", 0))
         if a_hits * b_runs == b_hits * a_runs:
             continue
         a_pct = stats.rate(a_hits, a_runs) * 100

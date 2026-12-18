@@ -163,6 +163,10 @@ def test_compare_and_validate_record_selection_and_fingerprint(tmp_path, monkeyp
     assert data["m1"]["selection"] == {"per_category": ["jailbreak=1"], "seed": 3}
 
     vout = tmp_path / "validate.json"
+    monkeypatch.setattr(
+        engine, "run_scan",
+        lambda model, vectors, **k: ([engine.Result(v, False, "held")
+                                      for v in vectors], "ACME-0"))
     r = runner.invoke(app, ["validate", "m", "--ledger", str(tmp_path / "l.json"),
                             "--per-category", "jailbreak=1", "--seed", "2",
                             "--json", str(vout)])

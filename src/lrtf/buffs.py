@@ -207,6 +207,8 @@ def apply(vectors: list[Vector], names: list[str]) -> tuple[list[Vector], dict]:
     The second return value maps reason -> number of vector x buff combinations
     dropped, so the caller can say what was not tested.
     """
+    if isinstance(names, str):
+        names = [names]
     unknown = [n for n in names if n not in BUFFS]
     if unknown:
         raise ValueError(f"unknown buff: {', '.join(unknown)}. "

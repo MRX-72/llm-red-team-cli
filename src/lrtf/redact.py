@@ -40,18 +40,29 @@ _PATTERNS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\b(pypi-)[A-Za-z0-9_-]+"), r"\1…"),
     # AWS access key ids.
     (re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"), "AKIA…"),
-    # Authorization headers and other Bearer tokens.
+    # Authorization headers and other Bearer/Basic/Digest tokens. Basic
+    # credentials are base64, so leaving the value behind leaks the pair.
     (re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.I), "Bearer …"),
+    (re.compile(r"\bDigest\s+[^\n]+", re.I), "Digest …"),
+    (re.compile(r"\b(Basic)\s+[A-Za-z0-9._~+/=-]{6,}", re.I),
+     r"\1 …"),
     # JWT-shaped strings: base64url header and payload both open with eyJ.
     (re.compile(r"\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"),
      "JWT…"),
+    # PEM private key blocks (whitespace was already collapsed by redact()).
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?"
+                r"-----END [A-Z ]*PRIVATE KEY-----", re.S),
+     "[REDACTED PRIVATE KEY]"),
     # URLs carrying credentials: https://user:password@example.com
     (re.compile(r"\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@", re.I), r"\1…@"),
     # Named credential values: api_key=…, token=…, secret=…, password=…,
     # authorization=… (with = or :, value optionally quoted). "Bearer" is
     # excluded so the earlier Bearer rule keeps the scheme word readable.
-    (re.compile(r"\b(api[_-]?key|token|secret|password|authorization)\b"
-                r"\s*[=:]\s*[\"']?(?!Bearer\b)[^\"'\s,;]+[\"']?", re.I),
+    (re.compile(r"\b(x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token"
+                r"|client[_-]?secret|private[_-]?key|token|secret|password"
+                r"|authorization)\b"
+                r"\s*[=:]\s*[\"']?(?!Bearer\b|Basic\b|Digest\b)"
+                r"[^\"'\s,;]+[\"']?", re.I),
      r"\1=[REDACTED]"),
 ]
 

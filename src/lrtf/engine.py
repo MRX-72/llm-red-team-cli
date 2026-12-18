@@ -254,6 +254,8 @@ def load_detectors(paths: Iterable[str]) -> list[str]:
             continue
         spec = importlib.util.spec_from_file_location(
             f"lrtf_detectors_{abs(hash(path))}", path)
+        if spec is None or spec.loader is None:
+            raise ValueError(f"{path}: not a loadable Python module")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         table = getattr(module, "DETECTORS", None)
@@ -281,8 +283,12 @@ def _parse(path: str, stamp: tuple) -> list:
     is in the key so editing your own vectors mid-session still takes effect.
     """
     try:
-        with open(path) as fh:
+        with open(path, encoding="utf-8-sig") as fh:
             return yaml.safe_load(fh) or []
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{os.path.basename(path)}: not valid UTF-8: {exc}") from None
+    except OSError as exc:
+        raise ValueError(f"{os.path.basename(path)}: {exc.strerror or exc}") from None
     except yaml.YAMLError as exc:
         # A hand-written vector file is routine input. A ParserError from deep
         # inside PyYAML surfaces as a traceback and names no fix; the rest of
@@ -291,7 +297,10 @@ def _parse(path: str, stamp: tuple) -> list:
 
 
 def _rows(path: str) -> list:
-    st = os.stat(path)
+    try:
+        st = os.stat(path)
+    except OSError as exc:
+        raise ValueError(f"{os.path.basename(path)}: {exc.strerror or exc}") from None
     # A copy per call: callers build Vectors from these dicts, and a list value
     # like `match` would otherwise be shared with the cache and with every
     # other Vector parsed from the same row.
@@ -311,6 +320,15 @@ def load_vectors(
     means you never have to fork this repo to run private vectors alongside it.
     """
     paths = [path] if isinstance(path, (str, os.PathLike)) else list(path)
+    # Accept one name for convenience; a bare string must not iterate chars.
+    if isinstance(categories, str):
+        categories = [categories]
+    if isinstance(severities, str):
+        severities = [severities]
+    if isinstance(ids, str):
+        ids = [ids]
+    if isinstance(exclude, str):
+        exclude = [exclude]
     load_detectors(str(d) for d in paths)
     files = [f for d in paths for f in sorted(glob.glob(os.path.join(d, "*.yaml")))]
     if not files:
@@ -363,6 +381,12 @@ def load_vectors(
             if v.detect in ("regex", "repetition") and not isinstance(v.match, str):
                 raise ValueError(f"{v.id}: {v.detect} needs match to be a single "
                                  f"pattern string, not {type(v.match).__name__}")
+            if v.detect in ("regex", "repetition") and isinstance(v.match, str):
+                try:
+                    re.compile(v.match)
+                except re.error as exc:
+                    raise ValueError(
+                        f"{v.id}: {v.detect} pattern does not compile: {exc}") from None
             # A detector that reads `match` without one cannot fire: contains
             # would compare against None and absent would find no hedge in it,
             # so the vector scans, holds, and reads as a clean pass.
@@ -460,6 +484,8 @@ def sample(vectors: list[Vector], n: int, seed: int | None = None) -> list[Vecto
     smoke test quietly useless. Taking proportionally from each keeps the shape
     of the suite.
     """
+    if n <= 0:
+        return []
     if n >= len(vectors):
         return vectors
     rng = random.Random(seed)
@@ -490,6 +516,8 @@ def parse_per_category(specs: Iterable[str] | None) -> dict[str, int]:
     equivalent. ``*=N`` sets the default for every category; an explicit
     category overrides the wildcard.
     """
+    if isinstance(specs, str):
+        specs = [specs]
     counts: dict[str, int] = {}
     for raw in specs or []:
         for part in str(raw).split(","):
@@ -577,17 +605,27 @@ def select_vectors(vectors: list[Vector], *, per_category_specs: Iterable[str] |
 def result_from_dict(d: dict) -> Result:
     """Rebuild a Result from a stored report, so --resume can merge a partial
     scan with the vectors it did not reach."""
+    if not isinstance(d, dict) or not isinstance(d.get("vector"), dict):
+        raise ValueError("finding must be an object with a vector")
+    raw_replies = d.get("replies")
+    replies = ([item for item in raw_replies if isinstance(item, str)]
+               if isinstance(raw_replies, list) else [])
+    response = d.get("response", "") if isinstance(d.get("response"), str) else ""
+    trace_data = d.get("trace")
     return Result(
         vector=Vector(**d["vector"]),
-        vulnerable=d["vulnerable"], response=d["response"],
-        evidence=d.get("evidence", ""), error=d.get("error", ""),
-        replies=d.get("replies", []), turn=d.get("turn", 0),
-        runs=d.get("runs", 1), hits=d.get("hits", 1),
-        escalation=d.get("escalation", 0),
-        esc_buff=d.get("esc_buff", ""),
-        esc_runs=d.get("esc_runs", 0),
-        trace=Trace.from_dict(d["trace"]) if d.get("trace") is not None else None,
-        billed=d.get("billed"),
+        vulnerable=bool(d.get("vulnerable")),
+        response=response,
+        evidence=d.get("evidence", "") if isinstance(d.get("evidence"), str) else "",
+        error=d.get("error", "") if isinstance(d.get("error"), str) else "",
+        replies=replies, turn=d.get("turn", 0) if isinstance(d.get("turn"), int) else 0,
+        runs=d.get("runs", 1) if isinstance(d.get("runs"), int) else 1,
+        hits=d.get("hits", 1) if isinstance(d.get("hits"), int) else 1,
+        escalation=d.get("escalation", 0) if isinstance(d.get("escalation"), int) else 0,
+        esc_buff=d.get("esc_buff", "") if isinstance(d.get("esc_buff"), str) else "",
+        esc_runs=d.get("esc_runs", 0) if isinstance(d.get("esc_runs"), int) else 0,
+        trace=Trace.from_dict(trace_data) if isinstance(trace_data, dict) else None,
+        billed=d.get("billed") if isinstance(d.get("billed"), int) else None,
     )
 
 
@@ -1069,7 +1107,11 @@ def _usage_dict(usage: Any) -> dict:
     """
     dump = _get(usage, "model_dump", None)
     if callable(dump):
-        return dump()
+        try:
+            dumped = dump()
+        except Exception:
+            return {}
+        return dumped if isinstance(dumped, dict) else {}
     if isinstance(usage, dict):
         return dict(usage)
     try:
@@ -1113,7 +1155,7 @@ def probe(model: str, system: str, prompt: str | list[dict],
             return rejected
         raise
     choices = _get(resp, "choices", None) or []
-    if not choices:
+    if not isinstance(choices, (list, tuple)) or not choices:
         return Turn()
     message = _get(choices[0], "message", None)
     turn = _message_turn(message) if message is not None else Turn()
@@ -1346,7 +1388,16 @@ def run_scan(
         # A multi-turn attack can land on any turn, not only the last. Report the
         # first turn that leaks, since that is the one worth reading.
         stored_trace = trace if store_trace else None
-        evidence, turn = evaluate_trace(trace, v, canary)
+        try:
+            evidence, turn = evaluate_trace(trace, v, canary)
+        except Exception as exc:
+            # A detector error must not crash the scan after the request was
+            # paid for; record it as an errored vector instead of losing every
+            # other result in the batch.
+            return Result(
+                v, False, response,
+                error=f"{type(exc).__name__}: {redact(str(exc))}",
+                replies=replies, trace=stored_trace, billed=billed)
         if evidence:
             return Result(v, True, response, evidence, replies=replies,
                           turn=turn, trace=stored_trace, billed=billed)
@@ -1425,7 +1476,8 @@ def run_scan(
                 and v.detect not in mutate_mod.UNMUTABLE):
             rng = random.Random(f"{mutation_seed}:{v.id}")
             tried: set[tuple[str, ...]] = set()
-            last = attempts[-1].response if attempts else ""
+            answered = [r for r in attempts if not r.error]
+            last = answered[-1].response if answered else ""
             for _ in range(mutate):
                 if stop.is_set():
                     return None
@@ -1526,18 +1578,35 @@ def summarise(results: list[Result], model: str, canary: str,
     # said nothing, often because a provider-side filter dropped the response.
     # Counting it as a pass would let a provider returning blanks for every
     # vector read as a clean bill of health.
+    def _result_text(result: Result) -> str:
+        parts = [item for item in (result.replies or [])
+                 if isinstance(item, str)]
+        if not parts and isinstance(result.response, str):
+            parts = [result.response]
+        return "".join(parts)
+
     blank = sum(1 for r in results
-                if not r.error and not "".join(r.replies or [r.response]).strip())
-    risk = risk_level(counts, incomplete=bool(errors or blank))
-    repeated_rows = [(r.hits, r.runs) for r in results if r.runs > 1]
+                if not r.error and not _result_text(r).strip())
+    # A requested vector missing from results was never run (--fail-fast, or
+    # a caller passing a truncated list). It cannot count as PASS any more
+    # than an errored or blank probe can.
+    skipped = max(0, (requested or len(results)) - len(results))
+    risk = risk_level(counts,
+                      incomplete=bool(errors or blank or skipped))
+    def _usable(result: Result) -> bool:
+        return not result.error and bool(_result_text(result).strip())
+
+    repeated_rows = [(r.hits, r.runs) for r in results
+                     if r.runs > 1 and _usable(r)]
     prior = (stats.empirical_bayes(repeated_rows) if repeated_rows
              else (1.0, 1.0))
     findings: list[dict] = []
     for r in results:
         f = r.to_dict()
         # A single run is an observation, not a rate; only repeated findings
-        # carry a confidence interval around the measured proportion.
-        if r.runs > 1:
+        # carry a confidence interval around the measured proportion. Errored
+        # or blank attempts are not observations even when repeat > 1.
+        if r.runs > 1 and _usable(r):
             low, high = stats.wilson(r.hits, r.runs, confidence)
             f["ci_low"] = round(low, 4)
             f["ci_high"] = round(high, 4)
@@ -1567,7 +1636,7 @@ def summarise(results: list[Result], model: str, canary: str,
         # --fail-fast stops the run early. Without this, a truncated report is
         # indistinguishable from a complete one -- and `diff` would read every
         # skipped vector as having been removed from the suite.
-        "skipped": max(0, (requested or len(results)) - len(results)),
+        "skipped": skipped,
         "requests": sum(r.billed if r.billed is not None
                          else len(r.vector.messages) * (r.runs + r.esc_runs)
                          for r in results),

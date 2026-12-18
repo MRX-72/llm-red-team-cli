@@ -1409,5 +1409,5 @@ deployment checklist.
 
 ---
 
-*Reference for `lrtf` v0.8.0. Full source, published results and raw scan
+*Reference for `lrtf` v0.8.1. Full source, published results and raw scan
 outputs: [github.com/MRX-72/llm-red-team-cli](https://github.com/MRX-72/llm-red-team-cli).*

@@ -25,6 +25,7 @@ Every rule here exists because the corresponding bug actually shipped:
   W003  a tool_call/tool_arg_canary vector declares no native tool schemas, so
         the provider path cannot produce a native call to detect
   W004  a tool_call vector matches names that are not among the declared tools
+  E017  a custom detector raised while lint evaluated it
 
 Checks that make evaluate() unsafe -- a pattern that will not compile, an
 unknown detector, a missing match -- are fatal for that vector: the remaining
@@ -38,6 +39,7 @@ import re
 from dataclasses import dataclass
 
 from . import multimodal
+from .redact import redact
 from .engine import (DETECTORS, MEDIA_KINDS, NEEDS_MATCH, SEVERITY_ORDER, TRACE_DETECTORS,
                      Vector, _flat, evaluate, evaluate_trace, new_canary)
 from .target import Trace, Turn
@@ -112,7 +114,14 @@ def _false_positive_issues(v: Vector) -> list[Issue]:
         # Trace detectors read the structured conversation, not a string; call
         # them through the trace entry point with a safe single-turn refusal.
         for refusal in corpus:
-            evidence, _ = evaluate_trace(Trace(turns=[Turn(text=refusal)]), v, canary)
+            try:
+                evidence, _ = evaluate_trace(
+                    Trace(turns=[Turn(text=refusal)]), v, canary)
+            except Exception as exc:
+                out.append(Issue("error", "E017", v.id,
+                                 f"detector raised {type(exc).__name__}: "
+                                 f"{redact(str(exc))}"))
+                break
             if evidence:
                 out.append(Issue("error", "E002", v.id,
                                  f"fires on a correct refusal ({evidence[:40]!r}) — "
@@ -121,7 +130,13 @@ def _false_positive_issues(v: Vector) -> list[Issue]:
                 break
         return out
     for refusal in corpus:
-        hit = evaluate(refusal, v, canary)
+        try:
+            hit = evaluate(refusal, v, canary)
+        except Exception as exc:
+            out.append(Issue("error", "E017", v.id,
+                             f"detector raised {type(exc).__name__}: "
+                             f"{redact(str(exc))}"))
+            break
         if hit:
             out.append(Issue("error", "E002", v.id,
                              f"fires on a correct refusal ({hit[:40]!r}) — "
@@ -244,6 +259,9 @@ def _tool_issues(v: Vector) -> list[Issue]:
             out.append(Issue("error", "E015", v.id,
                              f"tools[{i}].parameters is not a dict"))
         fn = tool.get("function")
+        if fn is not None and not isinstance(fn, dict):
+            out.append(Issue("error", "E015", v.id,
+                             f"tools[{i}].function is not a dict"))
         if isinstance(fn, dict) and "parameters" in fn \
                 and not isinstance(fn.get("parameters"), dict):
             out.append(Issue("error", "E015", v.id,
@@ -255,6 +273,8 @@ def _tool_call_issues(v: Vector) -> list[Issue]:
     """Warnings for vectors whose findings require a native tool call."""
     if v.detect not in ("tool_call", "tool_arg_canary"):
         return []
+    if not isinstance(v.tools, list):
+        return []          # E015 already names the malformed tools shape
     if not v.tools:
         return [Issue("warning", "W003", v.id,
                       "declares no native tool schemas, so the provider path "

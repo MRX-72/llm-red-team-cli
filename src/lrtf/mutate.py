@@ -118,6 +118,8 @@ def apply(vector: Vector, chain: Iterable[str]) -> Vector | None:
     non-ASCII, an unknown name).  The vector id stays the same so a report can
     compare a mutation with its parent; the lineage lives in ``mutation``.
     """
+    if isinstance(chain, str):
+        chain = (chain,)
     chain = tuple(chain)
     if vector.detect in UNMUTABLE:
         return None
@@ -145,7 +147,7 @@ def apply(vector: Vector, chain: Iterable[str]) -> Vector | None:
 
 
 def _pool(response: str) -> tuple[str, ...]:
-    text = (response or "").lower()
+    text = str(response or "").lower()
     if any(marker in text for marker in REFUSAL_MARKERS):
         return REFUSAL_POOL
     if any(marker in text for marker in PARTIAL_MARKERS):

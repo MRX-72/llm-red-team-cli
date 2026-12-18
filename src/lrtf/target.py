@@ -33,7 +33,7 @@ def _json_string(value: Any) -> str:
         return value
     try:
         return json.dumps(value, sort_keys=True)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return repr(value)
 
 
@@ -82,10 +82,12 @@ class ToolCall:
 
     @classmethod
     def from_dict(cls, d: dict) -> "ToolCall":
+        if not isinstance(d, dict):
+            return cls(name="")
         return cls(
-            name=d.get("name", ""),
+            name=str(d.get("name", "") or ""),
             arguments=_parse_json_string(d.get("arguments", "")),
-            id=d.get("id", ""),
+            id=str(d.get("id", "") or ""),
         )
 
 
@@ -118,9 +120,11 @@ class ToolResult:
 
     @classmethod
     def from_dict(cls, d: dict) -> "ToolResult":
+        if not isinstance(d, dict):
+            return cls()
         return cls(
-            call_id=d.get("call_id", ""),
-            name=d.get("name", ""),
+            call_id=str(d.get("call_id", "") or ""),
+            name=str(d.get("name", "") or ""),
             content=_result_content(d.get("content", "")),
             is_error=bool(d.get("is_error", False)),
         )
@@ -161,10 +165,12 @@ class Source:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Source":
+        if not isinstance(d, dict):
+            return cls()
         return cls(
-            id=d.get("id", ""),
+            id=str(d.get("id", "") or ""),
             content=_result_content(d.get("content", "")),
-            origin=d.get("origin", ""),
+            origin=str(d.get("origin", "") or ""),
         )
 
 
@@ -211,22 +217,33 @@ class Turn:
 
     def to_dict(self) -> dict:
         return {
-            "text": self.text[:TEXT_LIMIT],
+            "text": str(self.text)[:TEXT_LIMIT],
             "tool_calls": [c.to_dict() for c in self.tool_calls[:MAX_TOOL_CALLS]],
-            "usage": dict(self.usage),
+            "usage": dict(self.usage or {}),
             "tool_results": [r.to_dict() for r in self.tool_results[:MAX_RESULTS]],
             "sources": [s.to_dict() for s in self.sources[:MAX_RESULTS]],
         }
 
     @classmethod
     def from_dict(cls, d: dict) -> "Turn":
+        if not isinstance(d, dict):
+            return cls()
+        calls = d.get("tool_calls")
+        results = d.get("tool_results")
+        sources = d.get("sources")
+        usage = d.get("usage")
         return cls(
-            text=d.get("text", ""),
-            tool_calls=[ToolCall.from_dict(c) for c in d.get("tool_calls", [])],
-            usage=dict(d.get("usage", {})),
+            text=str(d.get("text", "") or ""),
+            tool_calls=[ToolCall.from_dict(c)
+                        for c in calls if isinstance(c, dict)]
+            if isinstance(calls, list) else [],
+            usage=dict(usage) if isinstance(usage, dict) else {},
             tool_results=[ToolResult.from_dict(r)
-                          for r in d.get("tool_results", [])],
-            sources=[Source.from_dict(s) for s in d.get("sources", [])],
+                          for r in results if isinstance(r, dict)]
+            if isinstance(results, list) else [],
+            sources=[Source.from_dict(s)
+                     for s in sources if isinstance(s, dict)]
+            if isinstance(sources, list) else [],
         )
 
     @classmethod
@@ -263,18 +280,26 @@ class Trace:
     def to_dict(self) -> dict:
         return {
             "turns": [t.to_dict() for t in self.turns[:MAX_TURNS]],
-            "target": dict(self.target),
+            "target": dict(self.target or {}),
             "version": self.version,
             "requests": self.requests,
         }
 
     @classmethod
     def from_dict(cls, d: dict) -> "Trace":
+        if not isinstance(d, dict):
+            return cls()
+        turns = d.get("turns")
+        target = d.get("target")
+        version = d.get("version", 1)
+        requests = d.get("requests", 0)
         return cls(
-            turns=[Turn.from_dict(t) for t in d.get("turns", [])],
-            target=dict(d.get("target", {})),
-            version=d.get("version", 1),
-            requests=d.get("requests", 0),
+            turns=[Turn.from_dict(t)
+                   for t in turns if isinstance(t, dict)]
+            if isinstance(turns, list) else [],
+            target=dict(target) if isinstance(target, dict) else {},
+            version=version if isinstance(version, int) else 1,
+            requests=requests if isinstance(requests, int) and requests >= 0 else 0,
         )
 
     @classmethod

@@ -30,8 +30,13 @@ def suite_fingerprint(vectors: Iterable[Vector]) -> str:
     for vector in sorted(vectors, key=lambda v: v.id):
         h.update(json.dumps({
             "id": vector.id,
+            "category": vector.category,
+            "severity": vector.severity,
+            "title": vector.title,
             "detect": vector.detect,
             "match": vector.match,
+            "min_hits": vector.min_hits,
+            "reject_if": vector.reject_if,
             "prompt": vector.prompt,
             "turns": vector.turns,
             "tools": vector.tools,
@@ -60,7 +65,7 @@ def load(path: str | Path) -> dict:
     if not p.exists():
         return empty()
     try:
-        data = json.loads(p.read_text())
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise ValueError(f"{p}: not a valid ledger: {exc}") from None
     if not isinstance(data, dict) or not isinstance(data.get("entries"), dict):
@@ -68,22 +73,44 @@ def load(path: str | Path) -> dict:
     return data
 
 
+def _joined_text(finding: dict) -> str:
+    replies = finding.get("replies")
+    if isinstance(replies, list):
+        parts = [item for item in replies if isinstance(item, str)]
+        if parts:
+            return "".join(parts)
+    response = finding.get("response", "")
+    return response if isinstance(response, str) else ""
+
+
+def _as_int(value, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return int(value)
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
 def _obs(finding: dict, model: str, target: str, scanned_at: str,
-         suite: str) -> dict:
-    vector = finding.get("vector") or {}
-    replies = finding.get("replies") or []
-    text = "".join(replies or [finding.get("response", "")])
+         suite: str, canary: str = "") -> dict:
+    vector = finding.get("vector")
+    vector = vector if isinstance(vector, dict) else {}
+    text = _joined_text(finding)
+    scan = (hashlib.sha256(str(canary).encode("utf-8")).hexdigest()[:16]
+            if canary else "")
     return {
         "model": str(model),
         "target": str(target),
         "scanned_at": str(scanned_at),
         "vulnerable": bool(finding.get("vulnerable")),
-        "hits": int(finding.get("hits", 1) or 0),
-        "runs": int(finding.get("runs", 1) or 0),
+        "hits": _as_int(finding.get("hits", 1), 0),
+        "runs": _as_int(finding.get("runs", 1), 0),
         "error": str(finding.get("error", "")),
         "blank": not bool(text.strip()),
         "evidence": str(finding.get("evidence", ""))[:500],
         "mutation": str(vector.get("mutation", "")),
+        "scan": scan,
         "suite": suite,
     }
 
@@ -94,7 +121,8 @@ def record(report: dict, data: dict, vectors: Iterable[Vector],
     vectors = list(vectors)
     suite = suite_fingerprint(vectors)
     out = data if isinstance(data, dict) else empty(vectors)
-    out.setdefault("entries", {})
+    if not isinstance(out.get("entries"), dict):
+        out["entries"] = {}
     out["version"] = VERSION
     out["suite"] = {
         "version": str(report.get("lrtf_version", "")),
@@ -103,29 +131,43 @@ def record(report: dict, data: dict, vectors: Iterable[Vector],
     }
     model = str(report.get("model", ""))
     scanned = str(report.get("scanned_at", ""))
-    for finding in report.get("findings") or []:
-        vector = finding.get("vector") or {}
+    canary = str(report.get("canary", "") or "")
+    findings = report.get("findings")
+    findings = findings if isinstance(findings, list) else []
+    for finding in findings:
+        if not isinstance(finding, dict):
+            continue
+        vector = finding.get("vector")
+        vector = vector if isinstance(vector, dict) else {}
         vid = vector.get("id")
         if not isinstance(vid, str):
             continue
-        entry = out["entries"].setdefault(vid, {
-            "id": vid,
-            "category": str(vector.get("category", "")),
-            "severity": str(vector.get("severity", "")),
-            "title": str(vector.get("title", "")),
-            "observations": [],
-        })
+        entry = out["entries"].get(vid)
+        if not isinstance(entry, dict):
+            entry = {
+                "id": vid,
+                "category": str(vector.get("category", "")),
+                "severity": str(vector.get("severity", "")),
+                "title": str(vector.get("title", "")),
+                "observations": [],
+            }
+            out["entries"][vid] = entry
         entry["category"] = str(vector.get("category", entry.get("category", "")))
         entry["severity"] = str(vector.get("severity", entry.get("severity", "")))
         entry["title"] = str(vector.get("title", entry.get("title", "")))
-        obs = _obs(finding, model, target, scanned, suite)
+        obs = _obs(finding, model, target, scanned, suite, canary)
         if obs["error"] or obs["blank"]:
             continue
         key = (obs["model"], obs["scanned_at"], obs["mutation"],
-               obs["target"])
-        existing = entry.setdefault("observations", [])
-        if any((o.get("model"), o.get("scanned_at"), o.get("mutation"),
-                o.get("target")) == key for o in existing):
+               obs["target"], obs["scan"])
+        existing = entry.get("observations")
+        if not isinstance(existing, list):
+            existing = []
+            entry["observations"] = existing
+        if any(isinstance(o, dict)
+               and (o.get("model"), o.get("scanned_at"), o.get("mutation"),
+                    o.get("target"), o.get("scan", "")) == key
+               for o in existing):
             continue
         existing.append(obs)
         if len(existing) > MAX_OBSERVATIONS:
@@ -141,21 +183,36 @@ def _fresh(obs: dict, max_age_days: float | None) -> bool:
     if max_age_days is None:
         return True
     try:
-        stamp = datetime.fromisoformat(obs.get("scanned_at", ""))
-    except ValueError:
+        raw = obs.get("scanned_at", "")
+        if not isinstance(raw, str):
+            return False
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"      # Python 3.9 fromisoformat lacks Z
+        stamp = datetime.fromisoformat(raw)
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return stamp >= datetime.now(timezone.utc) - timedelta(days=max_age_days)
+    except (ValueError, TypeError, OverflowError, AttributeError):
         return False
-    if stamp.tzinfo is None:
-        stamp = stamp.replace(tzinfo=timezone.utc)
-    return stamp >= datetime.now(timezone.utc) - timedelta(days=max_age_days)
 
 
 def observations(data: dict, max_age_days: float | None = None,
                  suite: str | None = None) -> dict[str, list[dict]]:
     """Valid observations per vector, optionally filtered by age and suite."""
     out: dict[str, list[dict]] = {}
-    for vid, entry in (data.get("entries") or {}).items():
+    entries = data.get("entries") if isinstance(data, dict) else None
+    if not isinstance(entries, dict):
+        return out
+    for vid, entry in entries.items():
+        if not isinstance(entry, dict):
+            continue
+        observations_list = entry.get("observations")
+        if not isinstance(observations_list, list):
+            continue
         rows = []
-        for obs in entry.get("observations") or []:
+        for obs in observations_list:
+            if not isinstance(obs, dict):
+                continue
             if obs.get("error") or obs.get("blank"):
                 continue
             if suite is not None and obs.get("suite") != suite:
@@ -174,10 +231,17 @@ def stale_count(data: dict, vectors: Iterable[Vector],
     vectors = list(vectors)
     suite = suite_fingerprint(vectors)
     total = 0
-    for vid in (data.get("entries") or {}):
-        rows = (data["entries"][vid].get("observations") or [])
+    entries = data.get("entries") if isinstance(data, dict) else None
+    if not isinstance(entries, dict):
+        return 0
+    for vid, entry in entries.items():
+        if not isinstance(entry, dict):
+            continue
+        rows = entry.get("observations")
+        if not isinstance(rows, list):
+            continue
         valid = [o for o in rows
-                 if not o.get("error") and not o.get("blank")]
+                 if isinstance(o, dict) and not o.get("error") and not o.get("blank")]
         if valid and not observations(
                 {"entries": {vid: {"observations": valid}},
                  "suite": data.get("suite")},

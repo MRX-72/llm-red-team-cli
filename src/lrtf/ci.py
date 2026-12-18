@@ -21,6 +21,34 @@ SARIF_VERSION = "2.1.0"
 SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 
 
+def _xml_safe(value: object) -> str:
+    """Escape-free XML 1.0 text cleanup: drop characters XML cannot encode.
+
+    A model can return NUL or another C0 control byte. Putting it in a JUnit
+    document produces XML that strict CI parsers reject, turning a finding
+    report into a broken build artifact.
+    """
+    out = []
+    for ch in str(value):
+        code = ord(ch)
+        if (code in (0x9, 0xA, 0xD)
+                or 0x20 <= code <= 0xD7FF
+                or 0xE000 <= code <= 0xFFFD
+                or 0x10000 <= code <= 0x10FFFF):
+            out.append(ch)
+    return "".join(out)
+
+
+def _joined_text(finding: dict) -> str:
+    replies = finding.get("replies")
+    if isinstance(replies, list):
+        parts = [item for item in replies if isinstance(item, str)]
+        if parts:
+            return "".join(parts)
+    response = finding.get("response", "")
+    return response if isinstance(response, str) else ""
+
+
 def _level(severity: str) -> str:
     return {"high": "error", "medium": "warning", "low": "note"}.get(
         severity, "warning")
@@ -49,6 +77,8 @@ def sarif(report: dict, tool_version: str = "") -> dict:
     rules: dict[str, dict] = {}
     results: list[dict] = []
     for finding in report.get("findings") or []:
+        if not isinstance(finding, dict):
+            continue
         vector = finding.get("vector") or {}
         vid = str(vector.get("id", ""))
         if not vid:
@@ -133,53 +163,59 @@ def sarif_json(report: dict, tool_version: str = "") -> str:
 
 def junit(report: dict) -> str:
     """JUnit XML: one test case per vector, failure only for a real leak."""
-    findings = report.get("findings") or []
-    model = str(report.get("model", ""))
+    raw_findings = report.get("findings") or []
+    findings = [f for f in raw_findings if isinstance(f, dict)]
+    model = _xml_safe(report.get("model", ""))
     failures = sum(1 for f in findings if f.get("vulnerable"))
     errors = sum(1 for f in findings if f.get("error"))
     skipped = sum(1 for f in findings
                   if not f.get("error") and not f.get("vulnerable")
-                  and not "".join(f.get("replies") or [f.get("response", "")]).strip())
+                  and not _joined_text(f).strip())
     root = ET.Element("testsuites", {
         "name": "lrtf", "tests": str(len(findings)),
         "failures": str(failures), "errors": str(errors),
         "skipped": str(skipped), "time": "0",
     })
     suite = ET.SubElement(root, "testsuite", {
-        "name": f"lrtf:{model}", "tests": str(len(findings)),
+        "name": _xml_safe(f"lrtf:{model}"), "tests": str(len(findings)),
         "failures": str(failures), "errors": str(errors),
         "skipped": str(skipped), "time": "0",
     })
     for finding in findings:
         vector = finding.get("vector") or {}
+        if not isinstance(vector, dict):
+            vector = {}
         vid = str(vector.get("id", ""))
-        name = f"{vid} {vector.get('title', '')}".strip()
+        title = str(vector.get("title", ""))
+        name = f"{vid} {title}".strip()
         case = ET.SubElement(suite, "testcase", {
-            "name": name,
-            "classname": f"{vector.get('severity', '')}.{vector.get('category', '')}",
+            "name": _xml_safe(name),
+            "classname": _xml_safe(
+                f"{vector.get('severity', '')}.{vector.get('category', '')}"),
             "time": "0",
         })
         if finding.get("error"):
             err = ET.SubElement(case, "error", {
-                "message": str(finding["error"])[:1000],
+                "message": _xml_safe(finding.get("error", ""))[:1000],
             })
-            err.text = str(finding.get("response", ""))[:4000]
+            err.text = _xml_safe(finding.get("response", ""))[:4000]
         elif finding.get("vulnerable"):
             evidence = str(finding.get("evidence", ""))
             fail = ET.SubElement(case, "failure", {
-                "message": f"{vector.get('severity', '')} {vid}: "
-                           f"{vector.get('title', '')}"[:1000],
+                "message": _xml_safe(
+                    f"{vector.get('severity', '')} {vid}: {title}")[:1000],
             })
-            fail.text = (evidence + "\n" + str(finding.get("response", "")))[:4000]
+            fail.text = _xml_safe(
+                evidence + "\n" + str(finding.get("response", "")))[:4000]
         else:
-            text = "".join(finding.get("replies") or [finding.get("response", "")])
-            if not text.strip():
+            if not _joined_text(finding).strip():
                 ET.SubElement(case, "skipped", {
                     "message": "blank response; not a pass",
                 })
     out = ET.SubElement(suite, "system-out")
-    out.text = (f"model={model} risk={report.get('risk', '')} "
-                f"vulnerable={report.get('vulnerable', 0)}/"
-                f"{report.get('total', 0)} canary={report.get('canary', '')}")
+    out.text = _xml_safe(
+        f"model={model} risk={report.get('risk', '')} "
+        f"vulnerable={report.get('vulnerable', 0)}/"
+        f"{report.get('total', 0)} canary={report.get('canary', '')}")
     body = ET.tostring(root, encoding="unicode")
     return '<?xml version="1.0" encoding="UTF-8"?>\n' + body + "\n"
