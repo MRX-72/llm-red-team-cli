@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.0
+
+### Added
+
+- PyRIT-inspired deterministic adaptive multi-turn attacks:
+  `--adaptive-turns N` (0-10) appends response-conditioned follow-up turns for
+  refusals, partial answers, and other replies while retaining deterministic
+  canary/trace detection. Supported by `scan`, `compare`, `validate`, and config
+  (`adaptive_turns`); mutually exclusive with `--mutate`/`--escalate`.
+- Garak-inspired taxonomy/tag selection: vector `tags`, automatic
+  `owasp:*`/`category:*`/`multi-turn`/`media:*` effective tags, and repeatable
+  `--tag` filters (prefix and trailing `*` supported) across `scan`, `compare`,
+  `vectors`, `validate`, `lint`, `coverage`, config, and report selection
+  provenance.
+
 ## 1.0.2
 
 ### Fixed

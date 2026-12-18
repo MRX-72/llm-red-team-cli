@@ -42,13 +42,14 @@ ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 _LIST_PARAMS = {"category", "severity", "ids", "exclude", "per_category",
-                "buff", "header"}
+                "buff", "header", "tags"}
 _PATH_PARAMS = {"baseline", "ledger_out", "ledger_file", "json_out",
                 "html_out", "md_out", "sarif_out", "junit_out", "system",
                 "target_path", "resume", "results"}
 _PATH_LIST_PARAMS = {"vectors_dir"}
 _INT_PARAMS = {"sample_n", "seed", "repeat", "workers", "rpm", "max_tokens",
-               "max_tool_steps", "mutate", "mutation_seed", "budget"}
+               "max_tool_steps", "mutate", "mutation_seed", "budget",
+               "adaptive_turns"}
 _FLOAT_PARAMS = {"confidence", "temperature", "timeout", "max_age_days",
                  "min_precision", "min_recall", "min_coverage", "alpha",
                  "fdr"}
@@ -74,7 +75,8 @@ KNOWN_KEYS = {
     "no_trace", "redact_output", "budget", "ledger_file", "max_age_days",
     "tool_check", "strict", "min_precision", "min_recall", "results",
     "min_coverage", "show_unobserved", "write", "warnings_as_errors",
-    "fail_on_regression", "alpha", "fdr", "no_fdr",
+    "fail_on_regression", "alpha", "fdr", "no_fdr", "adaptive_turns",
+    "tags",
 } | set(ALIASES)
 
 
@@ -163,7 +165,8 @@ def _canonical(key: str) -> str:
                                      "min_recall", "results", "min_coverage",
                                      "show_unobserved", "write",
                                      "warnings_as_errors", "fail_on_regression",
-                                     "alpha", "fdr", "no_fdr"}:
+                                     "alpha", "fdr", "no_fdr",
+                                     "adaptive_turns", "tags"}:
         return key
     for candidate in ALIASES.get(key, ()):
         if candidate in KNOWN_KEYS:
@@ -266,11 +269,13 @@ def _validate_range(param: str, value: Any, where: str) -> None:
         return
     minimum = {"sample_n": 1, "repeat": 1, "workers": 1, "rpm": 0,
                "budget": 1, "max_tool_steps": 0, "mutate": 0,
+               "adaptive_turns": 0,
                "min_precision": 0, "min_recall": 0, "min_coverage": 0,
                "alpha": 0.001, "fdr": 0.001}.get(param)
     if minimum is not None and value < minimum:
         raise ConfigError(f"{where}: {param} must be at least {minimum}")
     maximum = {"budget": 1000, "max_tool_steps": 20, "mutate": 50,
+               "adaptive_turns": 10,
                "min_precision": 1, "min_recall": 1, "min_coverage": 1,
                "alpha": 0.5, "fdr": 0.5}.get(param)
     if maximum is not None and value > maximum:

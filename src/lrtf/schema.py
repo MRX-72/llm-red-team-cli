@@ -97,6 +97,7 @@ REPORT_SCHEMA: dict = {
                 "title": {"type": "string"},
                 "prompt": {"type": "string"},
                 "detect": {"type": "string"},
+                "tags": {"type": "array", "items": {"type": "string"}},
                 "mutation": {"type": "string"},
             },
             "additionalProperties": True,

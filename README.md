@@ -818,6 +818,13 @@ lrtf scan gpt-4o --per-category '*=2' --seed 7
 # preview the selection without sending anything
 lrtf vectors --per-category jailbreak=3,encoding_bypass=2 --seed 7
 
+# select by taxonomy tag (OWASP/category/multi-turn/custom YAML tags)
+lrtf scan gpt-4o --tag owasp:llm01
+lrtf scan gpt-4o --tag multi-turn
+
+# deterministic response-conditioned follow-up turns
+lrtf scan gpt-4o --id jb-014 --adaptive-turns 2
+
 # commit policy once in .lrtf.yml (see examples/lrtf.yml)
 lrtf --config examples/lrtf.yml scan gpt-4o --dry-run
 

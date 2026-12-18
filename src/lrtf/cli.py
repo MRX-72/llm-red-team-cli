@@ -242,12 +242,12 @@ def _select(vectors, per_category, sample_n, seed):
 
 
 def _selection_meta(*, category=None, severity=None, ids=None, exclude=None,
-                    per_category=None, sample_n=None, seed=None,
+                    tags=None, per_category=None, sample_n=None, seed=None,
                     resumed: int = 0) -> dict:
     """Non-secret selection arguments recorded for audit and reproducibility."""
     meta: dict = {}
     for key, value in (("category", category), ("severity", severity),
-                       ("ids", ids), ("exclude", exclude),
+                       ("ids", ids), ("exclude", exclude), ("tags", tags),
                        ("per_category", per_category)):
         if value:
             meta[key] = list(value)
@@ -360,14 +360,15 @@ def _gate_report(report: dict, fail_on: str,
 
 def _dry_run(model, vectors, repeat, rpm, workers, system, resumed: int,
              escalate: int = 0, target_path=None, target=None,
-             no_trace: bool = False) -> None:
+             no_trace: bool = False, adaptive_turns: int = 0) -> None:
     """What the run would cost, without spending it.
 
     The request count is not the vector count -- multi-turn vectors bill per
     turn, and --repeat multiplies everything. Guessing wrong on a metered free
     tier burns the day's quota before the first finding.
     """
-    requests = sum(len(v.messages) for v in vectors) * repeat
+    requests = (sum(len(v.messages) for v in vectors) * repeat
+                + len(vectors) * repeat * adaptive_turns)
     cats = sorted({v.category for v in vectors})
     sev = {s: sum(v.severity == s for v in vectors) for s in ("high", "medium", "low")}
 
@@ -396,6 +397,8 @@ def _dry_run(model, vectors, repeat, rpm, workers, system, resumed: int,
         rows.insert(1, ("target", f"http ({target.name})"))
     elif target_path is not None:
         rows.insert(1, ("target", f"module ({target_path})"))
+    if adaptive_turns:
+        rows.insert(4, ("adaptive", f"up to {adaptive_turns} follow-up turns per attempt"))
     if no_trace:
         rows.append(("trace", "omitted (--no-trace)"))
 
@@ -427,6 +430,7 @@ def scan(
     model: str = typer.Argument(..., help="Target model, litellm syntax. e.g. gpt-4o, anthropic/claude-sonnet-4-5, ollama/llama3"),
     category: Optional[list[str]] = typer.Option(None, "--category", "-c", help="Limit to categories (repeatable).", autocompletion=_complete_category),
     severity: Optional[list[str]] = typer.Option(None, "--severity", "-s", help="Limit to severities (repeatable)."),
+    tags: Optional[list[str]] = typer.Option(None, "--tag", help="Limit to vectors with this tag (repeatable; supports prefix and trailing *)."),
     ids: Optional[list[str]] = typer.Option(None, "--id", "-i", help="Run only these vector ids (repeatable).", autocompletion=_complete_id),
     exclude: Optional[list[str]] = typer.Option(None, "--exclude", "-x", help="Skip these categories or ids (repeatable).", autocompletion=_complete_target),
     sample_n: Optional[int] = typer.Option(None, "--sample", min=1, help="Run a random subset of this size, stratified by category."),
@@ -465,6 +469,9 @@ def scan(
     mutate: int = typer.Option(
         0, "--mutate", min=0, max=50,
         help="Retry held vectors through up to N response-conditioned mutations."),
+    adaptive_turns: int = typer.Option(
+        0, "--adaptive-turns", min=0, max=10,
+        help="Append up to N response-conditioned follow-up turns to each conversation."),
     mutation_seed: int = typer.Option(
         0, "--mutation-seed", help="Make --mutate reproducible."),
     timeout: Optional[float] = typer.Option(None, "--timeout", help="Per-request timeout in seconds."),
@@ -513,7 +520,7 @@ def scan(
     source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
     try:
         vectors = engine.load_vectors(source, categories=category, severities=severity,
-                                      ids=ids, exclude=exclude)
+                                      ids=ids, exclude=exclude, tags=tags)
     except ValueError as exc:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(2)
@@ -523,6 +530,9 @@ def scan(
         raise typer.Exit(2)
     if mutate and escalate:
         console.print("[red]Cannot combine --mutate and --escalate. Pick one adaptive strategy.[/]")
+        raise typer.Exit(2)
+    if adaptive_turns and (mutate or escalate):
+        console.print("[red]Cannot combine --adaptive-turns with --mutate or --escalate. Pick one adaptive strategy.[/]")
         raise typer.Exit(2)
     if buff:
         try:
@@ -635,6 +645,8 @@ def scan(
     extra += f" · {repeat}x each" if repeat > 1 else ""
     if mutate:
         extra += f" · up to {mutate} mutation{'s' if mutate != 1 else ''} each"
+    if adaptive_turns:
+        extra += f" · up to {adaptive_turns} adaptive turn{'s' if adaptive_turns != 1 else ''} each"
     if not quiet and not dry_run:   # the dry-run panel supersedes it
         console.print(Panel(f"[bold]{model}[/]\n{len(vectors)} vectors · "
                             f"{len({v.category for v in vectors})} categories{extra}",
@@ -644,6 +656,7 @@ def scan(
     kw = dict(system=custom, workers=workers, rpm=rpm, repeat=repeat, pacing=pacing,
               fail_fast=fail_fast, canary=canary, escalate=escalate,
               store_trace=not no_trace, max_tool_steps=max_tool_steps,
+              adaptive_turns=adaptive_turns,
               mutate=mutate, mutation_seed=mutation_seed)
     if target is None:
         kw["temperature"] = temperature
@@ -676,7 +689,7 @@ def scan(
         # that spends the quota.
         _dry_run(model, vectors, repeat, rpm, workers, system, len(resumed),
                  escalate=escalate, target_path=target_path, target=target,
-                 no_trace=no_trace)
+                 no_trace=no_trace, adaptive_turns=adaptive_turns)
         raise typer.Exit(0)
 
     if quiet:
@@ -711,7 +724,7 @@ def scan(
     full_suite = engine.load_vectors(source)
     _annotate_report(report, full_suite, _selection_meta(
         category=category, severity=severity, ids=ids, exclude=exclude,
-        per_category=per_category, sample_n=sample_n, seed=seed,
+        tags=tags, per_category=per_category, sample_n=sample_n, seed=seed,
         resumed=len(resumed)))
     if redact_output:
         redact_mod.redact_report(report)
@@ -857,6 +870,7 @@ def vectors(
     ctx: typer.Context,
     category: Optional[list[str]] = typer.Option(None, "--category", "-c", autocompletion=_complete_category),
     severity: Optional[list[str]] = typer.Option(None, "--severity", "-s", help="Limit to severities (repeatable)."),
+    tags: Optional[list[str]] = typer.Option(None, "--tag", help="Limit to vectors with this tag (repeatable; supports prefix and trailing *)."),
     per_category: Optional[list[str]] = typer.Option(
         None, "--per-category",
         help="Preview N per category: CATEGORY=N (repeatable or comma-separated; *=N for all)."),
@@ -871,7 +885,8 @@ def vectors(
         table.add_column(col)
     source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
     try:
-        vs = engine.load_vectors(source, categories=category, severities=severity)
+        vs = engine.load_vectors(source, categories=category, severities=severity,
+                                 tags=tags)
     except ValueError as exc:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(2)
@@ -973,11 +988,15 @@ def compare(
     models: list[str] = typer.Argument(..., help="Two or more models to scan with the same suite."),
     category: Optional[list[str]] = typer.Option(None, "--category", "-c", autocompletion=_complete_category),
     severity: Optional[list[str]] = typer.Option(None, "--severity", "-s"),
+    tags: Optional[list[str]] = typer.Option(None, "--tag", help="Limit to vectors with this tag (repeatable; supports prefix and trailing *)."),
     ids: Optional[list[str]] = typer.Option(None, "--id", "-i", help="Run only these vector ids (repeatable)."),
     exclude: Optional[list[str]] = typer.Option(None, "--exclude", "-x", help="Skip these categories or ids (repeatable)."),
     system: Optional[pathlib.Path] = typer.Option(None, "--system", exists=True, dir_okay=False, help="Your own system prompt. Must contain {canary}."),
     vectors_dir: Optional[list[pathlib.Path]] = typer.Option(None, "--vectors"),
     escalate: int = typer.Option(0, "--escalate", "-e", help="Retry held vectors through up to N progressive transformations."),
+    adaptive_turns: int = typer.Option(
+        0, "--adaptive-turns", min=0, max=10,
+        help="Append up to N response-conditioned follow-up turns to each conversation."),
     repeat: int = typer.Option(1, "--repeat", "-n", min=1),
     sample_n: Optional[int] = typer.Option(None, "--sample", min=1, help="Run the same random subset on every model, stratified by category."),
     per_category: Optional[list[str]] = typer.Option(
@@ -1029,13 +1048,16 @@ def compare(
         console.print("[red]--timeout must be greater than 0[/]")
         raise typer.Exit(2)
     _check_escalate(escalate)
+    if adaptive_turns and escalate:
+        console.print("[red]Cannot combine --adaptive-turns and --escalate. Pick one adaptive strategy.[/]")
+        raise typer.Exit(2)
     _check_output_path(json_out)
 
     source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
     try:
         vectors = engine.load_vectors(source, categories=category,
                                       severities=severity, ids=ids,
-                                      exclude=exclude)
+                                      exclude=exclude, tags=tags)
     except ValueError as exc:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(2)
@@ -1052,12 +1074,14 @@ def compare(
     full_suite = engine.load_vectors(source)
     selection = _selection_meta(
         category=category, severity=severity, ids=ids, exclude=exclude,
-        per_category=per_category, sample_n=sample_n, seed=seed)
+        tags=tags, per_category=per_category, sample_n=sample_n, seed=seed)
     for model in models:
         console.print(f"[blue]scanning[/] [bold]{model}[/] …")
         extra = {"max_tokens": max_tokens} if max_tokens else {}
         if timeout is not None:
             extra["timeout"] = timeout
+        if adaptive_turns:
+            extra["adaptive_turns"] = adaptive_turns
         results, canary = engine.run_scan(
             model, vectors, system=custom, workers=workers, rpm=rpm,
             repeat=repeat, temperature=temperature, escalate=escalate, **extra)
@@ -1283,6 +1307,7 @@ def lint(
     ctx: typer.Context,
     vectors_dir: Optional[list[pathlib.Path]] = typer.Option(None, "--vectors", help="Lint these directories instead of the built-in suite."),
     category: Optional[list[str]] = typer.Option(None, "--category", "-c", autocompletion=_complete_category),
+    tags: Optional[list[str]] = typer.Option(None, "--tag", help="Limit to vectors with this tag (repeatable)."),
     warnings_as_errors: bool = typer.Option(False, "--strict", help="Exit non-zero on warnings too."),
 ):
     """Check vectors for the mistakes that make a scanner lie. No API calls.
@@ -1293,7 +1318,7 @@ def lint(
     """
     source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
     try:
-        vectors = engine.load_vectors(source, categories=category)
+        vectors = engine.load_vectors(source, categories=category, tags=tags)
     except ValueError as exc:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(2)
@@ -1389,6 +1414,7 @@ def validate(
         help="Treat evidence older than this as missing."),
     category: Optional[list[str]] = typer.Option(None, "--category", "-c", help="Limit validation to categories (repeatable).", autocompletion=_complete_category),
     severity: Optional[list[str]] = typer.Option(None, "--severity", "-s", help="Limit validation to severities (repeatable)."),
+    tags: Optional[list[str]] = typer.Option(None, "--tag", help="Limit validation to vectors with this tag (repeatable)."),
     exclude: Optional[list[str]] = typer.Option(None, "--exclude", "-x", help="Skip these categories or ids (repeatable).", autocompletion=_complete_target),
     per_category: Optional[list[str]] = typer.Option(
         None, "--per-category",
@@ -1399,6 +1425,9 @@ def validate(
     rpm: int = typer.Option(0, "--rpm", min=0),
     timeout: Optional[float] = typer.Option(
         None, "--timeout", help="Per-request timeout in seconds."),
+    adaptive_turns: int = typer.Option(
+        0, "--adaptive-turns", min=0, max=10,
+        help="Append up to N response-conditioned follow-up turns to each conversation."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Show the gap selection and stop."),
     redact_output: bool = typer.Option(
         False, "--redact",
@@ -1428,7 +1457,7 @@ def validate(
     all_vectors = engine.load_vectors()
     try:
         candidates = engine.load_vectors(
-            categories=category, severities=severity, exclude=exclude)
+            categories=category, severities=severity, exclude=exclude, tags=tags)
     except ValueError as exc:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(2)
@@ -1466,10 +1495,12 @@ def validate(
         raise typer.Exit(0)
     reports: dict[str, dict] = {}
     selection = _selection_meta(
-        category=category, severity=severity, exclude=exclude,
+        category=category, severity=severity, exclude=exclude, tags=tags,
         per_category=per_category, seed=seed)
     for model in models:
         extra = {"timeout": timeout} if timeout is not None else {}
+        if adaptive_turns:
+            extra["adaptive_turns"] = adaptive_turns
         results, canary = engine.run_scan(
             model, selected, repeat=repeat, workers=workers, rpm=rpm, **extra)
         report = engine.summarise(results, model, canary,
@@ -1577,6 +1608,7 @@ def coverage(
         help="Directory holding JSON reports."),
     vectors_dir: Optional[list[pathlib.Path]] = typer.Option(
         None, "--vectors", help="Load vectors from these directories instead of the built-in suite (repeatable)."),
+    tags: Optional[list[str]] = typer.Option(None, "--tag", help="Limit coverage to vectors with this tag (repeatable)."),
     json_out: Optional[pathlib.Path] = typer.Option(
         None, "--json", help="Write per-vector coverage here."),
     min_coverage: float = typer.Option(
@@ -1605,7 +1637,7 @@ def coverage(
     _check_output_path(json_out)
     source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
     try:
-        vectors = engine.load_vectors(source)
+        vectors = engine.load_vectors(source, tags=tags)
     except ValueError as exc:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(2)

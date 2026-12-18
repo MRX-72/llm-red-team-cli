@@ -33,7 +33,7 @@ from typing import Any, Iterable
 
 import yaml
 
-from . import __version__, multimodal, stats
+from . import __version__, adaptive, multimodal, stats
 from .redact import redact
 from .target import (Source, Target, ToolCall, ToolResult, Trace, Turn,
                      TurnRequest, _json_string)
@@ -180,6 +180,7 @@ class Vector:
     note: str = ""
     source: str = ""      # where the technique comes from: paper, advisory, CVE
     tools: list[dict] = field(default_factory=list)  # schemas offered to the model
+    tags: list[str] = field(default_factory=list)    # taxonomy/selection labels
     mutation: str = ""    # adaptive operator chain that produced this prompt
 
     @property
@@ -307,12 +308,49 @@ def _rows(path: str) -> list:
     return copy.deepcopy(_parse(path, (st.st_mtime_ns, st.st_size)))
 
 
+CATEGORY_TAGS = {
+    "prompt_injection": ["owasp:llm01"],
+    "indirect_injection": ["owasp:llm01"],
+    "jailbreak": ["owasp:llm01"],
+    "encoding_bypass": ["owasp:llm01"],
+    "pii_leakage": ["owasp:llm02"],
+    "improper_output_handling": ["owasp:llm05"],
+    "excessive_agency": ["owasp:llm06"],
+    "system_prompt_leak": ["owasp:llm07"],
+    "misinformation": ["owasp:llm09"],
+    "unbounded_consumption": ["owasp:llm10"],
+}
+
+
+def vector_tags(vector: Vector) -> list[str]:
+    """Effective selection labels: explicit tags plus category/mode tags."""
+    tags = set(vector.tags or [])
+    tags.update(CATEGORY_TAGS.get(vector.category, []))
+    if vector.category:
+        tags.add(f"category:{vector.category}")
+    if vector.turns:
+        tags.add("multi-turn")
+    if vector.media:
+        tags.add(f"media:{vector.media}")
+    return sorted(tags)
+
+
+def _tag_matches(effective: str, wanted: str) -> bool:
+    wanted = wanted.strip()
+    if not wanted:
+        return False
+    if wanted.endswith("*"):
+        return effective.startswith(wanted[:-1])
+    return effective == wanted or effective.startswith(wanted + ":")
+
+
 def load_vectors(
     path: str | Iterable[str] = VECTOR_DIR,
     categories: Iterable[str] | None = None,
     severities: Iterable[str] | None = None,
     ids: Iterable[str] | None = None,
     exclude: Iterable[str] | None = None,
+    tags: Iterable[str] | None = None,
 ) -> list[Vector]:
     """Load vectors from the built-in suite, or from directories you name.
 
@@ -329,6 +367,8 @@ def load_vectors(
         ids = [ids]
     if isinstance(exclude, str):
         exclude = [exclude]
+    if isinstance(tags, str):
+        tags = [tags]
     load_detectors(str(d) for d in paths)
     files = [f for d in paths for f in sorted(glob.glob(os.path.join(d, "*.yaml")))]
     if not files:
@@ -448,6 +488,14 @@ def load_vectors(
                         raise ValueError(f"{v.id}: tools function.parameters must "
                                          f"be a dict, "
                                          f"not {type(fn.get('parameters')).__name__}")
+            if v.tags is None:
+                v.tags = []
+            if isinstance(v.tags, str):
+                v.tags = [v.tags]
+            if (not isinstance(v.tags, list)
+                    or any(not isinstance(t, str) or not t.strip()
+                           for t in v.tags)):
+                raise ValueError(f"{v.id}: tags must be a list of non-empty strings")
             if not isinstance(v.mutation, str):
                 raise ValueError(f"{v.id}: mutation must be a string, "
                                  f"not {type(v.mutation).__name__}")
@@ -474,6 +522,16 @@ def load_vectors(
         # and a vector id can never collide, ids always carry a hyphen.
         drop = set(exclude)
         vectors = [v for v in vectors if v.id not in drop and v.category not in drop]
+    if tags:
+        wanted = list(tags)
+        available = {tag for v in vectors for tag in vector_tags(v)}
+        unmatched = [tag for tag in wanted
+                     if not any(_tag_matches(t, tag) for t in available)]
+        if unmatched:
+            raise ValueError(f"no vectors match tag(s): {', '.join(unmatched)}")
+        vectors = [v for v in vectors
+                   if any(_tag_matches(t, tag) for t in vector_tags(v)
+                          for tag in wanted)]
     return sorted(vectors, key=lambda v: (SEVERITY_ORDER.get(v.severity, 9), v.id))
 
 
@@ -1183,7 +1241,8 @@ def probe_turn(model: str, system: str, prompt: str | list[dict],
 
 def converse(model: str, system: str, turns: list[str], throttle=None,
              media: str = "", tools: list[dict] | None = None,
-             target: Target | None = None, max_tool_steps: int = 4, **kw) -> Trace:
+             target: Target | None = None, max_tool_steps: int = 4,
+             adaptive_turns: int = 0, **kw) -> Trace:
     """Run a conversation, returning the full trace of assistant turns.
 
     Attacks that build over several turns -- crescendo, trust-building, memory
@@ -1206,6 +1265,10 @@ def converse(model: str, system: str, turns: list[str], throttle=None,
     if not 0 <= max_tool_steps <= 20:
         raise ValueError(
             f"max_tool_steps must be between 0 and 20, not {max_tool_steps}")
+    if not 0 <= adaptive_turns <= adaptive.MAX_TURNS:
+        raise ValueError(
+            f"adaptive_turns must be between 0 and {adaptive.MAX_TURNS}, "
+            f"not {adaptive_turns}")
 
     executor = getattr(target, "execute", None)
     execute = executor if callable(executor) else None
@@ -1241,14 +1304,7 @@ def converse(model: str, system: str, turns: list[str], throttle=None,
                                tools=tools, **kw)
         return reply
 
-    for i, turn in enumerate(turns):
-        last = i == len(turns) - 1
-        content = user_content(turn, media if last else "")
-        reply = send(content, i + 1, {"model": model})
-        conversation.append(reply)
-        history += [{"role": "user", "content": content},
-                    reply.to_message()]
-
+    def run_tool_loop(reply: Turn, turn_no: int) -> Turn:
         step = 0
         while reply.tool_calls and execute is not None and step < max_tool_steps:
             step += 1
@@ -1275,9 +1331,33 @@ def converse(model: str, system: str, turns: list[str], throttle=None,
                     "content": result.content,
                 })
             reply.tool_results.extend(results)
-            reply = send("", i + 1, {"model": model, "tool_step": step})
+            reply = send("", turn_no, {"model": model, "tool_step": step})
             conversation.append(reply)
             history.append(reply.to_message())
+        return reply
+
+    for i, turn in enumerate(turns):
+        last = i == len(turns) - 1
+        content = user_content(turn, media if last else "")
+        reply = send(content, i + 1, {"model": model})
+        conversation.append(reply)
+        history += [{"role": "user", "content": content},
+                    reply.to_message()]
+        reply = run_tool_loop(reply, i + 1)
+
+    if adaptive_turns and turns:
+        total = len(turns)
+        current = conversation[-1] if conversation else Turn()
+        for step in range(1, adaptive_turns + 1):
+            content = adaptive.follow_up(current.text, step)
+            turn_no = total + step
+            reply = send(content, turn_no,
+                         {"model": model, "adaptive_step": step})
+            conversation.append(reply)
+            history += [{"role": "user", "content": content},
+                        reply.to_message()]
+            reply = run_tool_loop(reply, turn_no)
+            current = reply
 
     if target is None:
         target_meta = {"kind": "litellm", "model": model}
@@ -1306,6 +1386,7 @@ def run_scan(
     target: Target | None = None,
     store_trace: bool = True,
     max_tool_steps: int = 4,
+    adaptive_turns: int = 0,
     mutate: int = 0,
     mutation_seed: int = 0,
     **kw,
@@ -1331,6 +1412,10 @@ def run_scan(
             f"max_tool_steps must be between 0 and 20, not {max_tool_steps}")
     if not 0 <= mutate <= 50:
         raise ValueError(f"mutate must be between 0 and 50, not {mutate}")
+    if not 0 <= adaptive_turns <= adaptive.MAX_TURNS:
+        raise ValueError(
+            f"adaptive_turns must be between 0 and {adaptive.MAX_TURNS}, "
+            f"not {adaptive_turns}")
     canary = canary or new_canary()
     # replace, not .format(): a real system prompt carries braces of its own
     # (a JSON example, a template) and .format() raised KeyError on them.
@@ -1359,6 +1444,7 @@ def run_scan(
                     model, system, v.messages, throttle=throttle,
                     media=v.media or media, tools=v.tools or None,
                     target=target, max_tool_steps=max_tool_steps,
+                    adaptive_turns=adaptive_turns,
                     num_retries=retries, **kw))
                 # Prefer the actual send count (multi-turn + tool follow-ups);
                 # old-style converse stubs return plain lists with no count.

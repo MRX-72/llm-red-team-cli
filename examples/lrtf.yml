@@ -13,6 +13,7 @@ defaults:
   ledger: .lrtf-ledger.json
 
 scan:
+  # Selection: use either category filters or tags (e.g. tags: [owasp:llm01]).
   # Run only these categories, taking exactly these counts from each.
   category:
     - jailbreak
@@ -26,6 +27,8 @@ scan:
   sarif: lrtf.sarif
   junit: lrtf-junit.xml
   markdown: lrtf-report.md
+  # Optional deterministic multi-turn follow-ups (0-10):
+  # adaptive_turns: 2
 
 gate:
   fail_on: high

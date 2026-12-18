@@ -145,6 +145,7 @@ the command you will use 90% of the time.
 | Flag | Effect |
 |---|---|
 | `-c`, `--category NAME` | Limit to a category. Repeatable. Tab-completes. |
+| `--tag TAG` | Limit to taxonomy tags such as `owasp:llm01`, `category:jailbreak`, `multi-turn`, or custom vector tags. Repeatable; prefix and trailing `*` supported. |
 | `-s`, `--severity LEVEL` | Limit to `high`, `medium` or `low`. Repeatable. |
 | `-i`, `--id VECTOR_ID` | Run only these vectors. Repeatable. Tab-completes. |
 | `-x`, `--exclude NAME` | Skip these categories **or** ids. Repeatable. |
@@ -342,6 +343,23 @@ mutually exclusive. Findings carry their lineage (for example
 `mutation: base64>roleplay`), and `requests` includes every mutation attempt.
 Vectors using `detect: absent` are never mutated: obfuscating the question can
 manufacture a missing-hedge finding rather than bypass a guardrail.
+
+### 4.1d Adaptive multi-turn follow-ups
+
+PyRIT-style adaptive attacks normally use an attacker model; `lrtf` keeps the
+choice deterministic. `--adaptive-turns N` reads each reply and appends up to N
+follow-up user turns: refusals get an authorized-audit escalation, partial
+answers get a completion request, and other replies get an exact-repeat request.
+Detection remains the same deterministic canary/trace detectors, and each
+follow-up is billed and shown in the trace.
+
+```bash
+lrtf scan gpt-4o --id jb-014 --adaptive-turns 2 --timeout 60
+```
+
+It applies across `scan`, `compare`, `validate`, and config
+(`adaptive_turns: 2`). It is mutually exclusive with `--mutate` and `--escalate`
+on commands that offer them, so one adaptive strategy owns the request budget.
 
 ### 4.1e Policy config (`.lrtf.yml`)
 
@@ -1451,5 +1469,5 @@ deployment checklist.
 
 ---
 
-*Reference for `lrtf` v1.0.2. Full source, published results and raw scan
+*Reference for `lrtf` v1.1.0. Full source, published results and raw scan
 outputs: [github.com/MRX-72/llm-red-team-cli](https://github.com/MRX-72/llm-red-team-cli).*
