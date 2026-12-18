@@ -125,3 +125,31 @@ def test_plugin_detectors_do_not_leak_between_vector_directories(tmp_path, regis
     with pytest.raises(ValueError, match="unknown detector 'luhn'"):
         engine.load_vectors(str(b))
     assert "luhn" not in engine.DETECTORS
+
+
+def test_cli_loads_plugin_once_per_command(tmp_path, registry, monkeypatch):
+    marker = tmp_path / "imports.txt"
+    (tmp_path / "lrtf_detectors.py").write_text(
+        f"from pathlib import Path\n"
+        f"p = Path({str(marker)!r})\n"
+        f"p.write_text((p.read_text() if p.exists() else '') + 'x')\n"
+        "def detect_luhn(response, vector, canary):\n    return ''\n"
+        "DETECTORS = {'luhn': detect_luhn}\n")
+    (tmp_path / "v.yaml").write_text(VECTOR)
+
+    def fake(model, vectors, **kw):
+        return [engine.Result(v, False, "held") for v in vectors], "ACME-0"
+
+    monkeypatch.setattr(engine, "run_scan", fake)
+    commands = [
+        ["scan", "m", "--vectors", str(tmp_path), "--id", "own-001",
+         "--fail-on", "never"],
+        ["compare", "m1", "m2", "--vectors", str(tmp_path), "--id", "own-001"],
+        ["validate", "m", "--vectors", str(tmp_path), "--budget", "1",
+         "--ledger", str(tmp_path / "ledger.json")],
+    ]
+    for argv in commands:
+        marker.unlink(missing_ok=True)
+        r = runner.invoke(app, argv)
+        assert r.exit_code == 0, (argv, r.output)
+        assert marker.read_text() == "x", (argv, marker.read_text())

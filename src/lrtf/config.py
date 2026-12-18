@@ -24,8 +24,8 @@ VERSION = 1
 CONFIG_FILENAMES = (".lrtf.yml", ".lrtf.yaml")
 ENV_VAR = "LRTF_CONFIG"
 
-COMMANDS = ("scan", "gate", "vectors", "tags", "compare", "verify", "lint",
-            "doctor", "validate", "calibrate", "coverage", "diff")
+COMMANDS = ("scan", "gate", "vectors", "tags", "compare", "render", "verify",
+            "lint", "doctor", "validate", "calibrate", "coverage", "diff")
 
 # Optional parameters each command accepts in its config section.  Validating
 # command sections against this table catches a typo or a setting meant for a
@@ -45,17 +45,26 @@ COMMAND_PARAMS: dict[str, set[str]] = {
                 "seed", "vectors_dir"},
     "tags": {"vectors_dir", "json_out"},
     "compare": {"category", "severity", "tags", "ids", "exclude", "system",
-                "vectors_dir", "escalate", "adaptive_turns", "repeat",
+                "vectors_dir", "target_path", "target_http", "buff",
+                "buff_chain", "escalate", "mutate", "mutation_seed",
+                "adaptive_turns", "repeat", "fail_fast", "no_trace",
                 "sample_n", "per_category", "seed", "confidence", "workers",
-                "rpm", "temperature", "max_tokens", "timeout", "redact_output",
-                "fail_on", "fail_on_incomplete", "json_out"},
+                "rpm", "temperature", "max_tokens", "max_tool_steps",
+                "timeout", "api_base", "header", "redact_output", "fail_on",
+                "fail_on_incomplete", "json_out"},
+    "render": {"html_out", "md_out", "title"},
     "verify": {"vectors_dir", "write", "strict"},
     "lint": {"vectors_dir", "category", "tags", "warnings_as_errors"},
     "doctor": {"tool_check", "strict", "timeout", "json_out"},
     "validate": {"budget", "ledger_file", "max_age_days", "category",
                  "severity", "tags", "exclude", "per_category", "seed",
-                 "repeat", "workers", "rpm", "timeout", "adaptive_turns",
-                 "redact_output", "fail_on_incomplete", "json_out"},
+                 "repeat", "fail_fast", "no_trace", "workers", "rpm",
+                 "timeout", "system", "vectors_dir", "target_path",
+                 "target_http", "buff", "buff_chain",
+                 "escalate", "mutate", "mutation_seed", "adaptive_turns",
+                 "max_tool_steps", "temperature", "max_tokens", "api_base",
+                 "header", "confidence", "redact_output",
+                 "fail_on_incomplete", "json_out"},
     "calibrate": {"json_out", "min_precision", "min_recall"},
     "coverage": {"results", "vectors_dir", "tags", "json_out",
                  "min_coverage", "show_unobserved", "ledger_file",
@@ -101,9 +110,10 @@ _CLI_ONLY_KEYS = {"dry_run", "canary"}
 _SENSITIVE_HEADERS = {"authorization", "proxy-authorization", "x-api-key",
                       "api-key", "cookie", "set-cookie"}
 _SENSITIVE_HEADER_TOKENS = {
-    "auth", "authentication", "authorization", "token", "secret", "cookie",
-    "session", "credential", "credentials", "password", "passwd", "signature",
-    "key", "apikey", "sig",
+    "auth", "authentication", "authorization", "token", "tokens", "secret",
+    "secrets", "cookie", "cookies", "session", "sessions", "credential",
+    "credentials", "password", "passwords", "passwd", "signature",
+    "signatures", "apikey", "sig",
 }
 
 # Every key validated globally in `defaults`; each command section is validated
@@ -130,10 +140,12 @@ def _looks_sensitive(name: str) -> bool:
     tokens = {t for t in re.split(r"[^a-z0-9]+", low) if t}
     if tokens & _SENSITIVE_HEADER_TOKENS:
         return True
+    if "api" in tokens and "key" in tokens:
+        return True
     return any(word in low for word in (
         "authorization", "authentication", "cookie", "secret", "credential",
         "password", "passwd", "signature", "apikey", "api-key", "session",
-        "token", "auth"))
+        "token"))
 
 
 def _check_url(value: str, where: str) -> None:
@@ -143,7 +155,11 @@ def _check_url(value: str, where: str) -> None:
             f"{where}: URL must not contain embedded credentials — keep "
             f"secrets in environment variables or CLI/CI secret stores")
     for key, _ in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True):
-        if _looks_sensitive(key):
+        qkey = str(key).strip().lower()
+        if _looks_sensitive(qkey) or qkey in {
+                "key", "api_key", "apikey", "access_token", "accesstoken",
+                "refresh_token", "token", "secret", "password", "passwd",
+                "auth", "sig", "signature"}:
             raise ConfigError(
                 f"{where}: URL query parameter {key!r} looks like a credential "
                 f"— keep secrets in environment variables or CLI/CI secret stores")

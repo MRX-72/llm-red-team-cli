@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.3.0
+
+### Added
+
+- Offline report renderer: `lrtf render REPORT --html PATH --markdown PATH`
+  renders stored JSON reports without a model call (Markdown to stdout when no
+  output path is given) and accepts a policy `render:` section.
+- Full execution parity for `lrtf compare` and `lrtf validate`: callable and
+  HTTP targets, `--buff`/`--buff-chain`, `--escalate`/`--mutate`,
+  `--adaptive-turns`, `--max-tool-steps`, custom `--system`/`--vectors`,
+  `--confidence`, provider routing/header flags, and matching config keys.
+  Buffed validation runs fingerprint and track the transformed suite coherently.
+- Session-aware HTTP application testing: `HttpTarget` keeps its own cookie jar
+  across turns/tool follow-ups, isolates sessions per target instance, follows
+  only same-origin redirects, preserves POST on 307/308, and refuses cross-origin
+  redirects before forwarding credentials or tenant headers.
+
+### Fixed
+
+- `lrtf render` renders minimal/legacy reports whose optional fields are
+  missing instead of raising `KeyError`, and refuses output paths that equal an
+  input report or collide with each other.
+- `compare`/`validate` create a fresh callable target per model, load target
+  modules only after filters/attack options, dry-run, or gap checks validate,
+  and keep one shared unbuffed suite fingerprint for buffed scans.
+- `selection` provenance now records non-default execution options and hashes
+  custom system prompts/target modules; JUnit exposes report-level skipped
+  vectors; config sensitive-header checks allow `X-Author`/`X-Request-Key`
+  while still rejecting auth/token/API-key names; `HttpTarget` enforces an
+  8 MiB response cap; plugin modules load once per command.
+
+### Improved
+
+- External GitHub Actions are pinned to commit SHAs; CI enforces Ruff error checks (`ruff>=0.9` in the dev extra).
+- Release workflow smoke-tests the built wheel with lint, calibration, tag
+  inventory, schema, version/tag verification and `pip check`.
+- CI also validates the example policy config, dry-run config selection and tag
+  inventory output.
+
 ## 1.2.1
 
 ### Fixed

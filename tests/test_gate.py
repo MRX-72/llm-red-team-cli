@@ -124,7 +124,7 @@ def test_scan_fails_incomplete_by_default(tmp_path, monkeypatch):
 
 
 def test_scan_report_has_audit_provenance_and_redaction(tmp_path, monkeypatch):
-    from lrtf import ledger, redact
+    from lrtf import ledger
 
     secret = "sk-" + "live-" + "SECRET1234567890"
 

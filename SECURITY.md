@@ -40,7 +40,7 @@ by older versions remain readable by `lrtf verify`, `lrtf diff`, `lrtf gate` and
 | `--target PATH` | **Trusted code execution** | Imports and runs a Python module in the `lrtf` process. It can read files, make network calls and execute tools through `execute(call)`. Never point it at untrusted code. |
 | Custom `lrtf_detectors.py` | **Trusted code execution** | Plugins are imported and run in-process during lint and scan; loading a new vector set replaces the previous custom detector set. |
 | `--vectors DIR` | Trusted data | YAML payloads and regex detectors can consume CPU/memory; malformed or hostile regexes can be expensive. Run untrusted packs in an isolated job. |
-| Provider / `--target-http` | Untrusted network response | Replies are untrusted input. They are escaped in HTML and in Markdown prose/tables (transcripts stay fenced code) and treated as strings by detectors, but they are stored in reports as evidence. |
+| Provider / `--target-http` | Untrusted network response | Replies are untrusted input. They are escaped in HTML and in Markdown prose/tables (transcripts stay fenced code) and treated as strings by detectors, but they are stored in reports as evidence. HTTP target cookies stay in a per-instance jar, and redirects are restricted to the configured origin. |
 | Reports, SARIF, JUnit, ledger | Sensitive artifacts | A report can include prompts, replies, traces, matched evidence and the canary. Treat it like test output from a security tool, not public data. |
 
 `--api-key` is supported for convenience but is visible in shell history and

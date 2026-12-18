@@ -130,8 +130,13 @@ def test_release_workflow_uses_trusted_publishing_and_checks_version():
     doc = yaml.safe_load(pathlib.Path(".github/workflows/release.yml").read_text())
     steps = doc["jobs"]["build-and-publish"]["steps"]
     uses = [str(s.get("uses", "")) for s in steps]
+    run_text = "\n".join(str(s.get("run", "")) for s in steps)
     assert any("pypa/gh-action-pypi-publish" in u for u in uses)
-    assert any("python -m build" in str(s.get("run", "")) for s in steps)
+    assert "python -m build" in run_text
+    assert "lrtf lint --strict" in run_text
+    assert "lrtf calibrate" in run_text
+    assert "lrtf tags --json" in run_text
+    assert "python -m pip check" in run_text
     assert doc["permissions"]["id-token"] == "write"
 
 
@@ -147,6 +152,19 @@ def test_sarif_invocation_is_unsuccessful_for_incomplete_reports():
     assert doc["runs"][0]["invocations"][0]["executionSuccessful"] is False
 
 
+def test_junit_exposes_report_level_skipped_vectors():
+    report = _report([_finding("v1", vulnerable=False, response="held")])
+    report.update(skipped=2, risk="HIGH")
+    root = ET.fromstring(ci.junit(report))
+    assert root.attrib["tests"] == "3"
+    assert root.attrib["skipped"] == "2"
+    cases = root.findall(".//testcase")
+    assert len(cases) == 3
+    unrun = [c for c in cases if c.attrib["classname"] == "lrtf.skipped"]
+    assert len(unrun) == 2
+    assert all(c.find("skipped") is not None for c in unrun)
+
+
 def test_junit_partial_leak_is_both_a_failure_and_an_error():
     report = _report([
         _finding("v1", vulnerable=True, error="AuthenticationError: bad key",
@@ -158,3 +176,35 @@ def test_junit_partial_leak_is_both_a_failure_and_an_error():
     case = root.find(".//testcase")
     assert case.find("failure") is not None
     assert case.find("error") is not None
+
+
+def test_external_actions_are_pinned_to_commit_shas():
+    import pathlib
+    import re
+    files = [
+        pathlib.Path('.github/workflows/ci.yml'),
+        pathlib.Path('.github/workflows/release.yml'),
+        pathlib.Path('.github/actions/lrtf/action.yml'),
+        pathlib.Path('examples/github-actions/lrtf.yml'),
+        pathlib.Path('examples/github-actions/validate.yml'),
+    ]
+
+    def uses(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key == 'uses' and isinstance(item, str):
+                    yield item
+                else:
+                    yield from uses(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from uses(item)
+
+    for path in files:
+        doc = yaml.safe_load(path.read_text())
+        for ref in uses(doc):
+            if ref.startswith('./'):
+                continue
+            assert '@' in ref, (path, ref)
+            sha = ref.split('@', 1)[1]
+            assert re.fullmatch(r'[0-9a-f]{40}', sha), (path, ref)

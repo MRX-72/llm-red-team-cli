@@ -89,6 +89,79 @@ def tag_stats(report: dict) -> list[tuple[str, dict]]:
     return sorted(rows, key=lambda row: row[0])
 
 
+
+def _as_int(value: object, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return int(value)
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _prepared(report: object) -> dict:
+    """A render-safe copy of a report, filling fields older/minimal reports lack.
+
+    ``_load_report`` accepts legacy and hand-written reports with only the
+    minimum required fields. Renderers must not turn that accepted input into
+    a KeyError traceback.
+    """
+    src = report if isinstance(report, dict) else {}
+    raw_findings = src.get("findings")
+    findings: list[dict] = []
+    if isinstance(raw_findings, list):
+        for raw in raw_findings:
+            if not isinstance(raw, dict):
+                continue
+            f = dict(raw)
+            raw_vector = f.get("vector")
+            v = dict(raw_vector) if isinstance(raw_vector, dict) else {}
+            severity = v.get("severity")
+            if severity not in SEV_ORDER:
+                severity = "low"
+            v["id"] = v.get("id") if isinstance(v.get("id"), str) else "?"
+            v["category"] = v.get("category") if isinstance(v.get("category"), str) else ""
+            v["title"] = v.get("title") if isinstance(v.get("title"), str) else ""
+            v["severity"] = severity
+            f["vector"] = v
+            f["vulnerable"] = bool(f.get("vulnerable"))
+            f["response"] = f.get("response") if isinstance(f.get("response"), str) else ""
+            f["evidence"] = f.get("evidence") if isinstance(f.get("evidence"), str) else ""
+            replies = f.get("replies")
+            f["replies"] = ([r for r in replies if isinstance(r, str)]
+                            if isinstance(replies, list) else [])
+            findings.append(f)
+    out = dict(src)
+    out["findings"] = findings
+    counts = {"high": 0, "medium": 0, "low": 0}
+    raw_by_sev = src.get("by_severity")
+    if isinstance(raw_by_sev, dict):
+        for key in counts:
+            counts[key] = _as_int(raw_by_sev.get(key, 0))
+    else:
+        for f in findings:
+            if f["vulnerable"]:
+                counts[f["vector"]["severity"]] += 1
+    out["by_severity"] = counts
+    out["total"] = _as_int(src.get("total", len(findings)), len(findings))
+    out["vulnerable"] = _as_int(
+        src.get("vulnerable", sum(f["vulnerable"] for f in findings)),
+        sum(f["vulnerable"] for f in findings))
+    out["risk"] = src.get("risk") if isinstance(src.get("risk"), str) and src.get("risk") else "INCOMPLETE"
+    out["model"] = src.get("model") if isinstance(src.get("model"), str) else ""
+    out["canary"] = src.get("canary") if isinstance(src.get("canary"), str) else ""
+    out["scanned_at"] = src.get("scanned_at") if isinstance(src.get("scanned_at"), str) else ""
+    out["requests"] = _as_int(src.get("requests", out["total"]), out["total"])
+    out["errors"] = _as_int(src.get("errors", 0))
+    out["blank"] = _as_int(src.get("blank", 0))
+    out["skipped"] = _as_int(src.get("skipped", 0))
+    confidence = src.get("confidence", 0.95)
+    out["confidence"] = confidence if isinstance(confidence, (int, float)) else 0.95
+    out["target"] = src.get("target") if isinstance(src.get("target"), dict) else {}
+    out["escalations"] = src.get("escalations") if isinstance(src.get("escalations"), dict) else {}
+    return out
+
+
 def e(text: object) -> str:
     """Escape for HTML. Applied to every value that came from a model."""
     return html.escape(str(text), quote=True)
@@ -275,6 +348,7 @@ def _finding(f: dict, confidence: float = 0.95) -> str:
 
 
 def render(report: dict, title: str = "LRTF scan") -> str:
+    report = _prepared(report)
     confidence = report.get("confidence", 0.95)
     repeated = any(f.get("runs", 1) > 1 for f in report["findings"])
     findings = sorted(
@@ -370,6 +444,8 @@ def markdown(rep: dict, title: str = "LRTF scan") -> str:
     so a reply containing ``` cannot break out of its fence and reformat the
     rest of the comment.
     """
+    rep = _prepared(rep)
+
     def fence(text: str, limit: int = 600) -> str:
         return text.replace("```", "'''").strip()[:limit]
 

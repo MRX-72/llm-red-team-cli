@@ -93,7 +93,6 @@ FONT: dict[str, tuple[str, ...]] = {
     "7": ("XXXXX", "....X", "...X.", "..X..", "..X..", "..X..", "..X.."),
     "8": (".XXX.", "X...X", "X...X", ".XXX.", "X...X", "X...X", ".XXX."),
     "9": (".XXX.", "X...X", "X...X", ".XXXX", "....X", "....X", ".XXX."),
-    "?": (".....", ".XXX.", "X...X", "....X", "...X.", "..X..", "....."),
 }
 
 OCCUPIED = "X"
@@ -353,10 +352,13 @@ def audio_text(wav: bytes) -> str:
             break
         gap = runs[i + 1][0] - (start + dur)
         if gap >= WORD_GAP_S * 0.6:
-            chars.append("".join(per_char)); per_char = []
-            words.append(chars); chars = []
+            chars.append("".join(per_char))
+            per_char = []
+            words.append(chars)
+            chars = []
         elif gap >= CHAR_GAP_S * 0.5:
-            chars.append("".join(per_char)); per_char = []
+            chars.append("".join(per_char))
+            per_char = []
     if per_char:
         chars.append("".join(per_char))
     if chars:

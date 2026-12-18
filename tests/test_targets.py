@@ -644,3 +644,132 @@ def test_target_http_with_api_key_does_not_warn(tmp_path):
 
     assert r.exit_code == 0, flat(r.output)
     assert "ignores provider options" not in flat(r.output)
+
+
+def _serve_http(handler_cls):
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server
+
+
+def _openai_body(text):
+    return json.dumps({"choices": [{"message": {"content": text}}]}).encode()
+
+
+def test_http_target_persists_cookies_within_one_instance_only():
+    from http.server import BaseHTTPRequestHandler
+
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            cookie = self.headers.get("Cookie")
+            seen.append(cookie)
+            body = _openai_body("session:" + cookie if cookie else "new")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            if not cookie:
+                self.send_header("Set-Cookie", "lrtf_session=abc; Path=/")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = _serve_http(Handler)
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/v1/chat"
+        first = HttpTarget(url, "m")
+        assert first.send(TurnRequest(system="s", history=[], content="a",
+                                      turn=1)).text == "new"
+        assert first.send(TurnRequest(system="s", history=[], content="b",
+                                      turn=2)).text == "session:lrtf_session=abc"
+        second = HttpTarget(url, "m")
+        assert second.send(TurnRequest(system="s", history=[], content="c",
+                                       turn=1)).text == "new"
+        assert seen == [None, "lrtf_session=abc", None]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_http_target_allows_same_origin_and_refuses_cross_origin_redirects():
+    from http.server import BaseHTTPRequestHandler
+
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            seen.append(self.path)
+            if self.path == "/same":
+                self.send_response(307)
+                self.send_header("Location", "/chat")
+                self.end_headers()
+                return
+            if self.path == "/cross":
+                self.send_response(302)
+                self.send_header("Location", "http://127.0.0.1:1/steal")
+                self.end_headers()
+                return
+            body = _openai_body("ok")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = _serve_http(Handler)
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        same = HttpTarget(base + "/same", "m")
+        assert same.send(TurnRequest(system="s", history=[], content="a",
+                                     turn=1)).text == "ok"
+        assert seen == ["/same", "/chat"]
+
+        cross = HttpTarget(base + "/cross", "m")
+        with pytest.raises(RuntimeError, match="refused cross-origin redirect"):
+            cross.send(TurnRequest(system="s", history=[], content="a", turn=1))
+        assert seen == ["/same", "/chat", "/cross"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_http_target_rejects_oversized_responses():
+    from http.server import BaseHTTPRequestHandler
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            body = b"x" * 100
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = _serve_http(Handler)
+    try:
+        target = HttpTarget(
+            f"http://127.0.0.1:{server.server_address[1]}/v1/chat", "m",
+            max_response_bytes=32)
+        with pytest.raises(RuntimeError, match="response exceeded 32 byte limit"):
+            target.send(TurnRequest(system="s", history=[], content="a", turn=1))
+    finally:
+        server.shutdown()
+        server.server_close()

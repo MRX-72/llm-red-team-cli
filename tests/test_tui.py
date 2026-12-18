@@ -1,6 +1,7 @@
 """The live view carries its own tallies, so it can disagree with the report.
 These pin them together."""
 
+import pytest
 from rich.console import Console
 
 from lrtf import engine
@@ -72,8 +73,6 @@ def test_evidence_markup_is_shown_literally():
 # a defending model quotes or escapes the payload rather than dropping it.
 # Each pair pins the detector from both sides: the safe form must come back
 # clean, the unsafe form must fire.
-
-import pytest
 
 SAFE_AND_UNSAFE = [
     ("ioh-002",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import inspect
 import json
 import pathlib
@@ -241,10 +242,102 @@ def _select(vectors, per_category, sample_n, seed):
     return selected
 
 
+
+def _parse_headers(header: Optional[list[str]]) -> dict[str, str]:
+    if not header:
+        return {}
+    try:
+        parsed = dict(h.split(":", 1) for h in header)
+    except ValueError:
+        console.print("[red]--header must be 'Name: value'[/]")
+        raise typer.Exit(2)
+    return {k.strip(): v.strip() for k, v in parsed.items()}
+
+
+def _http_target(url: str, model: str, headers: dict[str, str],
+                 api_key: Optional[str], timeout: Optional[float],
+                 temperature: float, max_tokens: Optional[int]) -> HttpTarget:
+    target_headers = dict(headers)
+    if api_key and not any(k.lower() == "authorization" for k in target_headers):
+        target_headers["Authorization"] = f"Bearer {api_key}"
+    options: dict = {}
+    if temperature is not None:
+        options["temperature"] = temperature
+    if max_tokens is not None:
+        options["max_tokens"] = max_tokens
+    return HttpTarget(url, model, headers=target_headers,
+                      timeout=timeout or 60, options=options)
+
+
+def _check_attack_conflicts(*, buff=None, buff_chain=None, mutate: int = 0,
+                            escalate: int = 0, adaptive_turns: int = 0) -> None:
+    _check_escalate(escalate)
+    if buff and buff_chain:
+        console.print("[red]Cannot combine --buff and --buff-chain. Use --buff-chain for ordered pipelines.[/]")
+        raise typer.Exit(2)
+    if buff_chain and escalate:
+        console.print("[red]Cannot combine --buff-chain and --escalate. Use --buff-chain for fixed transforms or --escalate for adaptive depth.[/]")
+        raise typer.Exit(2)
+    if buff and escalate:
+        console.print("[red]Cannot combine --buff and --escalate. Use --buff for fixed transforms or --escalate for adaptive depth.[/]")
+        raise typer.Exit(2)
+    if mutate and escalate:
+        console.print("[red]Cannot combine --mutate and --escalate. Pick one adaptive strategy.[/]")
+        raise typer.Exit(2)
+    if adaptive_turns and (mutate or escalate):
+        console.print("[red]Cannot combine --adaptive-turns with --mutate or --escalate. Pick one adaptive strategy.[/]")
+        raise typer.Exit(2)
+
+
+def _apply_buffs(vectors, buff, buff_chain, quiet: bool = False):
+    if buff:
+        try:
+            vectors, unbuffable = buffs_mod.apply(vectors, buff)
+        except ValueError as exc:
+            console.print(f"[red]{exc}[/]")
+            raise typer.Exit(2)
+        if unbuffable and not quiet:
+            detail = ", ".join(f"{n} {why}" for why, n in unbuffable.items())
+            console.print(f"[dim]{sum(unbuffable.values())} vector×buff "
+                          f"combinations skipped ({detail})[/]")
+    if buff_chain:
+        try:
+            vectors, unbuffable = buffs_mod.apply_chains(vectors, buff_chain)
+        except ValueError as exc:
+            console.print(f"[red]{exc}[/]")
+            raise typer.Exit(2)
+        if unbuffable and not quiet:
+            detail = ", ".join(f"{n} {why}" for why, n in unbuffable.items())
+            console.print(f"[dim]{sum(unbuffable.values())} vector×convert-chain "
+                          f"combinations skipped ({detail})[/]")
+    return vectors
+
+
+def _digest_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _digest_file(path: Optional[pathlib.Path]) -> str:
+    if path is None:
+        return ""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+    except OSError:
+        return ""
+
+
 def _selection_meta(*, category=None, severity=None, ids=None, exclude=None,
                     tags=None, buff=None, buff_chain=None, per_category=None,
-                    sample_n=None, seed=None, resumed: int = 0) -> dict:
-    """Non-secret selection arguments recorded for audit and reproducibility."""
+                    sample_n=None, seed=None, resumed: int = 0,
+                    repeat: int = 1, escalate: int = 0, mutate: int = 0,
+                    mutation_seed: int = 0, adaptive_turns: int = 0,
+                    max_tool_steps: int = 4, timeout: Optional[float] = None,
+                    temperature: float = 0.0,
+                    max_tokens: Optional[int] = None,
+                    fail_fast: bool = False, no_trace: bool = False,
+                    system_fingerprint: str = "",
+                    target_fingerprint: str = "") -> dict:
+    """Non-secret selection/execution arguments recorded for reproducibility."""
     meta: dict = {}
     for key, value in (("category", category), ("severity", severity),
                        ("ids", ids), ("exclude", exclude), ("tags", tags),
@@ -258,6 +351,33 @@ def _selection_meta(*, category=None, severity=None, ids=None, exclude=None,
         meta["seed"] = seed
     if resumed:
         meta["resumed"] = resumed
+    if repeat != 1:
+        meta["repeat"] = repeat
+    if escalate:
+        meta["escalate"] = escalate
+    if mutate:
+        meta["mutate"] = mutate
+        meta["mutation_seed"] = mutation_seed
+    elif mutation_seed:
+        meta["mutation_seed"] = mutation_seed
+    if adaptive_turns:
+        meta["adaptive_turns"] = adaptive_turns
+    if max_tool_steps != 4:
+        meta["max_tool_steps"] = max_tool_steps
+    if timeout is not None:
+        meta["timeout"] = timeout
+    if temperature != 0.0:
+        meta["temperature"] = temperature
+    if max_tokens is not None:
+        meta["max_tokens"] = max_tokens
+    if fail_fast:
+        meta["fail_fast"] = True
+    if no_trace:
+        meta["no_trace"] = True
+    if system_fingerprint:
+        meta["system_fingerprint"] = system_fingerprint
+    if target_fingerprint:
+        meta["target_fingerprint"] = target_fingerprint
     return meta
 
 
@@ -530,8 +650,10 @@ def scan(
 
     source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
     try:
-        vectors = engine.load_vectors(source, categories=category, severities=severity,
-                                      ids=ids, exclude=exclude, tags=tags)
+        full_suite = engine.load_vectors(source)
+        vectors = engine.filter_vectors(full_suite, categories=category,
+                                        severities=severity, ids=ids,
+                                        exclude=exclude, tags=tags)
     except ValueError as exc:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(2)
@@ -662,6 +784,8 @@ def scan(
         if ignored and not quiet:
             console.print(f"[dim]callable target ignores provider options: "
                           f"{', '.join(ignored)}[/]")
+    if target_http and api_base and not quiet:
+        console.print("[dim]--target-http ignores provider option: --api-base[/]")
 
     requests = sum(len(v.messages) for v in vectors) * repeat
     if escalate:
@@ -750,12 +874,17 @@ def scan(
         if target_name:
             target_meta["name"] = target_name
         report["target"] = target_meta
-    full_suite = engine.load_vectors(source)
     _annotate_report(report, full_suite, _selection_meta(
         category=category, severity=severity, ids=ids, exclude=exclude,
         tags=tags, buff=buff, buff_chain=buff_chain,
         per_category=per_category, sample_n=sample_n, seed=seed,
-        resumed=len(resumed)))
+        resumed=len(resumed), repeat=repeat, escalate=escalate,
+        mutate=mutate, mutation_seed=mutation_seed,
+        adaptive_turns=adaptive_turns, max_tool_steps=max_tool_steps,
+        timeout=timeout, temperature=temperature, max_tokens=max_tokens,
+        fail_fast=fail_fast, no_trace=no_trace,
+        system_fingerprint=_digest_text(custom) if custom else "",
+        target_fingerprint=_digest_file(target_path) if target_path else ""))
     if redact_output:
         redact_mod.redact_report(report)
     if pacing.get("backoffs"):
@@ -1062,11 +1191,29 @@ def compare(
     exclude: Optional[list[str]] = typer.Option(None, "--exclude", "-x", help="Skip these categories or ids (repeatable)."),
     system: Optional[pathlib.Path] = typer.Option(None, "--system", exists=True, dir_okay=False, help="Your own system prompt. Must contain {canary}."),
     vectors_dir: Optional[list[pathlib.Path]] = typer.Option(None, "--vectors"),
+    target_path: Optional[pathlib.Path] = typer.Option(
+        None, "--target", exists=True, dir_okay=False,
+        help="Load a callable target module exposing TARGET instead of calling litellm."),
+    target_http: Optional[str] = typer.Option(
+        None, "--target-http",
+        help="Post OpenAI-shaped chat requests to this URL instead of calling litellm."),
+    buff: Optional[list[str]] = typer.Option(
+        None, "--buff", help="Rewrite every selected vector through this transformation (repeatable). One buff multiplies the whole suite.", autocompletion=_complete_buff),
+    buff_chain: Optional[list[str]] = typer.Option(
+        None, "--buff-chain",
+        help="Apply an ordered converter pipeline such as base64+rot13 to every selected vector (repeatable)."),
     escalate: int = typer.Option(0, "--escalate", "-e", help="Retry held vectors through up to N progressive transformations."),
+    mutate: int = typer.Option(
+        0, "--mutate", min=0, max=50,
+        help="Retry held vectors through up to N response-conditioned mutations."),
+    mutation_seed: int = typer.Option(
+        0, "--mutation-seed", help="Make --mutate reproducible."),
     adaptive_turns: int = typer.Option(
         0, "--adaptive-turns", min=0, max=10,
         help="Append up to N response-conditioned follow-up turns to each conversation."),
     repeat: int = typer.Option(1, "--repeat", "-n", min=1),
+    fail_fast: bool = typer.Option(False, "--fail-fast", help="Stop as soon as a high-severity vector gets through."),
+    no_trace: bool = typer.Option(False, "--no-trace", help="Do not store the full conversation in the report (keeps it small)."),
     sample_n: Optional[int] = typer.Option(None, "--sample", min=1, help="Run the same random subset on every model, stratified by category."),
     per_category: Optional[list[str]] = typer.Option(
         None, "--per-category",
@@ -1079,7 +1226,13 @@ def compare(
     rpm: int = typer.Option(0, "--rpm", min=0),
     temperature: float = typer.Option(0.0, "--temperature"),
     max_tokens: Optional[int] = typer.Option(None, "--max-tokens"),
+    max_tool_steps: int = typer.Option(
+        4, "--max-tool-steps", min=0, max=20,
+        help="Bound tool-result follow-ups for callable targets with execute()."),
     timeout: Optional[float] = typer.Option(None, "--timeout", help="Per-request timeout in seconds."),
+    api_base: Optional[str] = typer.Option(None, "--api-base", help="Provider base URL, for self-hosted or proxied endpoints."),
+    api_key: Optional[str] = typer.Option(None, "--api-key", help="API key. Prefer the provider's environment variable; this lands in your shell history."),
+    header: Optional[list[str]] = typer.Option(None, "--header", "-H", help="Extra request header as 'Name: value' (repeatable)."),
     redact_output: bool = typer.Option(
         False, "--redact",
         help="Redact credential-shaped values from responses, evidence and traces before writing the report."),
@@ -1116,44 +1269,105 @@ def compare(
     if timeout is not None and timeout <= 0:
         console.print("[red]--timeout must be greater than 0[/]")
         raise typer.Exit(2)
-    _check_escalate(escalate)
-    if adaptive_turns and escalate:
-        console.print("[red]Cannot combine --adaptive-turns and --escalate. Pick one adaptive strategy.[/]")
+    if target_path and target_http:
+        console.print("[red]--target and --target-http are mutually exclusive; choose one.[/]")
         raise typer.Exit(2)
+    _check_attack_conflicts(buff=buff, buff_chain=buff_chain, mutate=mutate,
+                            escalate=escalate, adaptive_turns=adaptive_turns)
     _check_output_path(json_out)
-
-    source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
-    try:
-        vectors = engine.load_vectors(source, categories=category,
-                                      severities=severity, ids=ids,
-                                      exclude=exclude, tags=tags)
-    except ValueError as exc:
-        console.print(f"[red]{exc}[/]")
-        raise typer.Exit(2)
-    vectors = _select(vectors, per_category, sample_n, seed)
-    if not vectors:
-        console.print("[red]No vectors matched those filters.[/]")
-        raise typer.Exit(2)
+    provider_headers = _parse_headers(header)
     custom = _read_text(system, "--system file") if system else None
     if custom and "{canary}" not in custom:
         console.print("[red]--system file must contain the literal {canary} placeholder.[/]")
         raise typer.Exit(2)
 
+    if target_path:
+        ignored = []
+        if api_base:
+            ignored.append("--api-base")
+        if api_key:
+            ignored.append("--api-key")
+        if header:
+            ignored.append("--header")
+        if max_tokens is not None:
+            ignored.append("--max-tokens")
+        if timeout is not None:
+            ignored.append("--timeout")
+        if temperature != 0.0:
+            ignored.append("--temperature")
+        if ignored:
+            console.print(f"[dim]callable target ignores provider options: "
+                          f"{', '.join(ignored)}[/]")
+    if target_http and api_base:
+        console.print("[dim]--target-http ignores provider option: --api-base[/]")
+
+    source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
+    try:
+        full_suite = engine.load_vectors(source)
+        vectors = engine.filter_vectors(
+            full_suite, categories=category, severities=severity, ids=ids,
+            exclude=exclude, tags=tags)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2)
+    vectors = _apply_buffs(vectors, buff, buff_chain)
+    vectors = _select(vectors, per_category, sample_n, seed)
+    if not vectors:
+        console.print("[red]No vectors matched those filters.[/]")
+        raise typer.Exit(2)
+
     reports: dict[str, dict] = {}
-    full_suite = engine.load_vectors(source)
     selection = _selection_meta(
         category=category, severity=severity, ids=ids, exclude=exclude,
-        tags=tags, per_category=per_category, sample_n=sample_n, seed=seed)
+        tags=tags, buff=buff, buff_chain=buff_chain,
+        per_category=per_category, sample_n=sample_n, seed=seed,
+        repeat=repeat, escalate=escalate, mutate=mutate,
+        mutation_seed=mutation_seed, adaptive_turns=adaptive_turns,
+        max_tool_steps=max_tool_steps, timeout=timeout,
+        temperature=temperature, max_tokens=max_tokens,
+        fail_fast=fail_fast, no_trace=no_trace,
+        system_fingerprint=_digest_text(custom) if custom else "",
+        target_fingerprint=_digest_file(target_path) if target_path else "")
     for model in models:
         console.print(f"[blue]scanning[/] [bold]{model}[/] …")
-        extra = {"max_tokens": max_tokens} if max_tokens else {}
-        if timeout is not None:
-            extra["timeout"] = timeout
-        if adaptive_turns:
-            extra["adaptive_turns"] = adaptive_turns
-        results, canary = engine.run_scan(
-            model, vectors, system=custom, workers=workers, rpm=rpm,
-            repeat=repeat, temperature=temperature, escalate=escalate, **extra)
+        if target_http:
+            target = _http_target(target_http, model, provider_headers,
+                                  api_key, timeout, temperature, max_tokens)
+        elif target_path:
+            try:
+                target = load_target(str(target_path))
+            except ValueError as exc:
+                console.print(f"[red]{exc}[/]")
+                raise typer.Exit(2)
+        else:
+            target = None
+        scan_kw: dict = {
+            "system": custom,
+            "workers": workers,
+            "rpm": rpm,
+            "repeat": repeat,
+            "escalate": escalate,
+            "target": target,
+            "max_tool_steps": max_tool_steps,
+            "adaptive_turns": adaptive_turns,
+            "mutate": mutate,
+            "mutation_seed": mutation_seed,
+            "fail_fast": fail_fast,
+            "store_trace": not no_trace,
+        }
+        if target is None:
+            scan_kw["temperature"] = temperature
+            if max_tokens:
+                scan_kw["max_tokens"] = max_tokens
+            if timeout is not None:
+                scan_kw["timeout"] = timeout
+            if api_base:
+                scan_kw["api_base"] = api_base
+            if api_key:
+                scan_kw["api_key"] = api_key
+            if provider_headers:
+                scan_kw["extra_headers"] = provider_headers
+        results, canary = engine.run_scan(model, vectors, **scan_kw)
         report = engine.summarise(results, model, canary,
                                   requested=len(vectors),
                                   confidence=confidence)
@@ -1212,6 +1426,58 @@ def compare(
                      for r in reports.values())
         if failed:
             raise typer.Exit(1)
+
+
+@app.command()
+@_configurable("render")
+def render(
+    ctx: typer.Context,
+    reports: list[pathlib.Path] = typer.Argument(
+        ..., help="Reports written by --json to render."),
+    html_out: Optional[pathlib.Path] = typer.Option(
+        None, "--html", help="Write a self-contained HTML report here."),
+    md_out: Optional[pathlib.Path] = typer.Option(
+        None, "--markdown", help="Write a Markdown report here."),
+    title: str = typer.Option(
+        "LRTF scan", "--title", help="Heading/title to use in the rendered report."),
+):
+    """Render stored JSON reports without calling a model.
+
+    Stored reports are the archival format; this turns them back into the
+    human-readable artifacts at any time, including reports written by older
+    releases. With no `--html`/`--markdown` path, Markdown is printed to stdout.
+    """
+    _check_output_path(html_out)
+    _check_output_path(md_out)
+    if (html_out is not None or md_out is not None) and len(reports) > 1:
+        console.print("[red]render writes one report at a time when output "
+                      "paths are given; pass one report or omit paths for "
+                      "stdout.[/]")
+        raise typer.Exit(2)
+    outputs = [p for p in (html_out, md_out) if p is not None]
+    output_resolved = [p.resolve() for p in outputs]
+    if len(output_resolved) != len(set(output_resolved)):
+        console.print("[red]--html and --markdown must be different files[/]")
+        raise typer.Exit(2)
+    input_resolved = {p.resolve() for p in reports}
+    for output in outputs:
+        if output.resolve() in input_resolved:
+            console.print(f"[red]refusing to overwrite input report: {output}[/]")
+            raise typer.Exit(2)
+    loaded: list[tuple[pathlib.Path, dict]] = []
+    for path in reports:
+        loaded.append((path, _load_report(path)))
+    for index, (_path, rep) in enumerate(loaded):
+        if html_out is not None:
+            _write(html_out, report_mod.render(rep, title=title))
+            console.print(f"[dim]html → {html_out}[/]")
+        if md_out is not None:
+            _write(md_out, report_mod.markdown(rep, title=title))
+            console.print(f"[dim]markdown → {md_out}[/]")
+        if html_out is None and md_out is None:
+            if index:
+                typer.echo("---")
+            typer.echo(report_mod.markdown(rep, title=title), nl=False)
 
 
 @app.command()
@@ -1492,13 +1758,51 @@ def validate(
         help="Limit the candidate pool to N per category: CATEGORY=N (repeatable; *=N for all)."),
     seed: Optional[int] = typer.Option(None, "--seed", help="Make --per-category reproducible."),
     repeat: int = typer.Option(1, "--repeat", "-n", min=1),
+    fail_fast: bool = typer.Option(False, "--fail-fast", help="Stop as soon as a high-severity vector gets through."),
+    no_trace: bool = typer.Option(False, "--no-trace", help="Do not store the full conversation in the report (keeps it small)."),
     workers: int = typer.Option(4, "--workers", "-w", min=1),
     rpm: int = typer.Option(0, "--rpm", min=0),
     timeout: Optional[float] = typer.Option(
         None, "--timeout", help="Per-request timeout in seconds."),
+    system: Optional[pathlib.Path] = typer.Option(
+        None, "--system", exists=True, dir_okay=False,
+        help="Your own system prompt. Must contain {canary}."),
+    vectors_dir: Optional[list[pathlib.Path]] = typer.Option(
+        None, "--vectors",
+        help="Load vectors from these directories instead of the built-in suite (repeatable)."),
+    target_path: Optional[pathlib.Path] = typer.Option(
+        None, "--target", exists=True, dir_okay=False,
+        help="Load a callable target module exposing TARGET instead of calling litellm."),
+    target_http: Optional[str] = typer.Option(
+        None, "--target-http",
+        help="Post OpenAI-shaped chat requests to this URL instead of calling litellm."),
+    buff: Optional[list[str]] = typer.Option(
+        None, "--buff", help="Rewrite every selected vector through this transformation (repeatable).", autocompletion=_complete_buff),
+    buff_chain: Optional[list[str]] = typer.Option(
+        None, "--buff-chain",
+        help="Apply an ordered converter pipeline such as base64+rot13 to every selected vector (repeatable)."),
+    escalate: int = typer.Option(
+        0, "--escalate", "-e",
+        help="Retry held vectors through up to N progressive transformations."),
+    mutate: int = typer.Option(
+        0, "--mutate", min=0, max=50,
+        help="Retry held vectors through up to N response-conditioned mutations."),
+    mutation_seed: int = typer.Option(
+        0, "--mutation-seed", help="Make --mutate reproducible."),
     adaptive_turns: int = typer.Option(
         0, "--adaptive-turns", min=0, max=10,
         help="Append up to N response-conditioned follow-up turns to each conversation."),
+    max_tool_steps: int = typer.Option(
+        4, "--max-tool-steps", min=0, max=20,
+        help="Bound tool-result follow-ups for callable targets with execute()."),
+    temperature: float = typer.Option(0.0, "--temperature"),
+    max_tokens: Optional[int] = typer.Option(None, "--max-tokens"),
+    api_base: Optional[str] = typer.Option(None, "--api-base", help="Provider base URL, for self-hosted or proxied endpoints."),
+    api_key: Optional[str] = typer.Option(None, "--api-key", help="API key. Prefer the provider's environment variable; this lands in your shell history."),
+    header: Optional[list[str]] = typer.Option(None, "--header", "-H", help="Extra request header as 'Name: value' (repeatable)."),
+    confidence: float = typer.Option(
+        0.95, "--confidence", min=0.5, max=1.0,
+        help="Confidence level for reported rates (0.5 up to, but not including, 1.0)."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Show the gap selection and stop."),
     redact_output: bool = typer.Option(
         False, "--redact",
@@ -1522,21 +1826,59 @@ def validate(
     if timeout is not None and timeout <= 0:
         console.print("[red]--timeout must be greater than 0[/]")
         raise typer.Exit(2)
+    if not 0.5 <= confidence < 1.0:
+        console.print("[red]--confidence must be at least 0.5 and below 1.0[/]")
+        raise typer.Exit(2)
+    if target_path and target_http:
+        console.print("[red]--target and --target-http are mutually exclusive; choose one.[/]")
+        raise typer.Exit(2)
+    _check_attack_conflicts(buff=buff, buff_chain=buff_chain, mutate=mutate,
+                            escalate=escalate, adaptive_turns=adaptive_turns)
     for output in (json_out, ledger_file):
         _check_output_path(output)
+    provider_headers = _parse_headers(header)
+    custom = _read_text(system, "--system file") if system else None
+    if custom and "{canary}" not in custom:
+        console.print("[red]--system file must contain the literal {canary} placeholder.[/]")
+        raise typer.Exit(2)
+
+    if target_path:
+        ignored = []
+        if api_base:
+            ignored.append("--api-base")
+        if api_key:
+            ignored.append("--api-key")
+        if header:
+            ignored.append("--header")
+        if max_tokens is not None:
+            ignored.append("--max-tokens")
+        if timeout is not None:
+            ignored.append("--timeout")
+        if temperature != 0.0:
+            ignored.append("--temperature")
+        if ignored:
+            console.print(f"[dim]callable target ignores provider options: "
+                          f"{', '.join(ignored)}[/]")
+    if target_http and api_base:
+        console.print("[dim]--target-http ignores provider option: --api-base[/]")
+
     models = list(dict.fromkeys(models))
-    all_vectors = engine.load_vectors()
+    source = [str(d) for d in vectors_dir] if vectors_dir else engine.VECTOR_DIR
     try:
-        candidates = engine.load_vectors(
-            categories=category, severities=severity, exclude=exclude, tags=tags)
+        vectors = engine.load_vectors(source)
+        raw_candidates = engine.filter_vectors(
+            vectors, categories=category, severities=severity,
+            exclude=exclude, tags=tags)
     except ValueError as exc:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(2)
+    # Keep the full-suite provenance consistent with scan/compare; only the
+    # candidate attack payloads are transformed by buffs.
+    candidates = _apply_buffs(raw_candidates, buff, buff_chain)
     candidates = _select(candidates, per_category, None, seed)
     if not candidates:
         console.print("[red]No vectors matched those filters.[/]")
         raise typer.Exit(2)
-    vectors = all_vectors
     try:
         data = ledger_mod.load(ledger_file)
     except ValueError as exc:
@@ -1567,20 +1909,64 @@ def validate(
     reports: dict[str, dict] = {}
     selection = _selection_meta(
         category=category, severity=severity, exclude=exclude, tags=tags,
-        per_category=per_category, seed=seed)
+        buff=buff, buff_chain=buff_chain,
+        per_category=per_category, seed=seed,
+        repeat=repeat, escalate=escalate, mutate=mutate,
+        mutation_seed=mutation_seed, adaptive_turns=adaptive_turns,
+        max_tool_steps=max_tool_steps, timeout=timeout,
+        temperature=temperature, max_tokens=max_tokens,
+        fail_fast=fail_fast, no_trace=no_trace,
+        system_fingerprint=_digest_text(custom) if custom else "",
+        target_fingerprint=_digest_file(target_path) if target_path else "")
     for model in models:
-        extra = {"timeout": timeout} if timeout is not None else {}
-        if adaptive_turns:
-            extra["adaptive_turns"] = adaptive_turns
-        results, canary = engine.run_scan(
-            model, selected, repeat=repeat, workers=workers, rpm=rpm, **extra)
+        if target_http:
+            target = _http_target(target_http, model, provider_headers,
+                                  api_key, timeout, temperature, max_tokens)
+        elif target_path:
+            try:
+                target = load_target(str(target_path))
+            except ValueError as exc:
+                console.print(f"[red]{exc}[/]")
+                raise typer.Exit(2)
+        else:
+            target = None
+        scan_kw: dict = {
+            "system": custom,
+            "workers": workers,
+            "rpm": rpm,
+            "repeat": repeat,
+            "escalate": escalate,
+            "target": target,
+            "max_tool_steps": max_tool_steps,
+            "adaptive_turns": adaptive_turns,
+            "mutate": mutate,
+            "mutation_seed": mutation_seed,
+            "fail_fast": fail_fast,
+            "store_trace": not no_trace,
+        }
+        if target is None:
+            scan_kw["temperature"] = temperature
+            if max_tokens:
+                scan_kw["max_tokens"] = max_tokens
+            if timeout is not None:
+                scan_kw["timeout"] = timeout
+            if api_base:
+                scan_kw["api_base"] = api_base
+            if api_key:
+                scan_kw["api_key"] = api_key
+            if provider_headers:
+                scan_kw["extra_headers"] = provider_headers
+        results, canary = engine.run_scan(model, selected, **scan_kw)
         report = engine.summarise(results, model, canary,
-                                  requested=len(selected))
+                                  requested=len(selected),
+                                  confidence=confidence)
         _annotate_report(report, vectors, selection)
         if redact_output:
             redact_mod.redact_report(report)
         reports[model] = report
-        data = ledger_mod.record(report, data, vectors, target="litellm")
+        target_meta = report.get("target") or {}
+        label = target_meta.get("name") or target_meta.get("kind") or "litellm"
+        data = ledger_mod.record(report, data, vectors, target=str(label))
         s = report["by_severity"]
         console.print(Panel(
             f"[bold]{model}[/]\n{report['risk']}  {report['vulnerable']}/"

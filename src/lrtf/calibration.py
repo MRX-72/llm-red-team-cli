@@ -16,7 +16,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import engine
 from .engine import (BUILTIN_DETECTORS, TRACE_DETECTORS, Vector, evaluate,
                      evaluate_trace)
 from .lint import BENIGN, REFUSALS_TO_ACT, REFUSALS_TO_ANSWER

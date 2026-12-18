@@ -306,7 +306,7 @@ def test_quiet_prints_one_line(monkeypatch):
     monkeypatch.setattr(engine, "probe", lambda *a, **k: HELD)
     r = runner.invoke(app, ["scan", "m", "-c", "jailbreak", "-q", "--fail-on", "never"])
     assert r.exit_code == 0
-    assert len([l for l in flat(r.output).strip().splitlines() if l.strip()]) == 1
+    assert len([line for line in flat(r.output).strip().splitlines() if line.strip()]) == 1
     assert "PASS" in flat(r.output)
 
 

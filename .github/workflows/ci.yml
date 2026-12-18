@@ -12,17 +12,21 @@ jobs:
       matrix:
         python: ["3.9", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: ${{ matrix.python }}
           cache: pip
       - run: pip install -e ".[dev]"
       - run: python -m compileall -q src
+      - run: ruff check src tests
       - run: pytest -q
       - run: lrtf lint --strict   # no vector may flag a correct refusal
       - run: lrtf calibrate       # detectors must pass precision/recall calibration
       - run: lrtf vectors         # the suite must parse on every supported version
       - run: lrtf schema >/dev/null
+      - run: lrtf tags --json /tmp/lrtf-tags.json >/dev/null
+      - run: lrtf --config examples/lrtf.yml config >/dev/null
+      - run: lrtf --config examples/lrtf.yml scan m --dry-run >/dev/null
       - run: lrtf validate m1 m2 --dry-run --budget 5 --ledger .lrtf-ledger.json
       - run: pip check

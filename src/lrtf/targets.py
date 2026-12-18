@@ -11,6 +11,7 @@ so no provider client is involved.
 
 from __future__ import annotations
 
+import http.cookiejar
 import importlib.util
 import json
 import os
@@ -18,11 +19,89 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import (HTTPCookieProcessor, HTTPRedirectHandler,
+                            Request, build_opener,
+                            urlopen as _stdlib_urlopen)
 
 from .engine import provider_tools
 from .redact import redact
 from .target import ToolCall, Turn, TurnRequest
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    port = parts.port
+    if port is None:
+        port = 443 if scheme == "https" else 80 if scheme == "http" else None
+    return scheme, host, port
+
+
+class _SameOriginRedirectHandler(HTTPRedirectHandler):
+    """Follow redirects only while they stay on the configured origin.
+
+    An OpenAI-compatible gateway that 302s to an external host must not send
+    the scan's Authorization or tenant headers to that host.  The request is
+    refused before the redirected request is opened.
+    """
+
+    def __init__(self, origin: tuple[str, str, int | None]):
+        super().__init__()
+        self.origin = origin
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        try:
+            same_origin = _origin(target) == self.origin
+        except ValueError:
+            same_origin = False
+        if not same_origin:
+            raise RuntimeError(
+                f"HTTPError: {code} refused cross-origin redirect to "
+                f"{_sanitize_url(target)}")
+        if code in (307, 308) and req.get_method() not in ("GET", "HEAD"):
+            # urllib's stdlib handler only preserves 307/308 for GET/HEAD and
+            # turns a POST redirect into an HTTPError.  Application endpoints
+            # commonly use 307/308 to keep the method and body.
+            new = Request(
+                target,
+                data=req.data,
+                headers=dict(req.header_items()),
+                method=req.get_method(),
+            )
+        else:
+            new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            new.lrtf_cookie_jar = getattr(req, "lrtf_cookie_jar", None)
+            new.lrtf_origin = self.origin
+        return new
+
+
+def urlopen(request, timeout=None):
+    """Open a target request with its session jar and same-origin redirects."""
+    jar = getattr(request, "lrtf_cookie_jar", None)
+    origin = getattr(request, "lrtf_origin", None)
+    handlers = []
+    if jar is not None:
+        handlers.append(HTTPCookieProcessor(jar))
+    if origin is not None:
+        handlers.append(_SameOriginRedirectHandler(origin))
+    if not handlers:
+        return _stdlib_urlopen(request, timeout=timeout)
+    return build_opener(*handlers).open(request, timeout=timeout)
+
+
+def _read_limited(stream, limit: int) -> bytes:
+    try:
+        data = stream.read(limit + 1)
+    except TypeError:
+        # Compatibility with tiny response stubs in tests/library users.
+        data = stream.read()
+    if len(data) > limit:
+        raise RuntimeError(
+            f"HTTPError: response exceeded {limit} byte limit")
+    return data
 
 
 def _sanitize_url(url: str) -> str:
@@ -50,11 +129,19 @@ class HttpTarget:
     headers: Optional[dict] = None
     timeout: float = 60
     options: Optional[dict] = None
+    max_response_bytes: int = 8 * 1024 * 1024
 
     kind = "http"
 
     def __post_init__(self) -> None:
         self.name = _sanitize_url(self.url)
+        try:
+            self._origin = _origin(self.url)
+        except ValueError:
+            self._origin = None
+        # Cookies belong to this target instance, so a session established by
+        # an application endpoint persists across turns but never across scans.
+        self._cookies = http.cookiejar.CookieJar()
 
     def send(self, request: TurnRequest) -> Turn:
         payload: dict = {
@@ -84,9 +171,11 @@ class HttpTarget:
 
         data = json.dumps(payload).encode("utf-8")
         req = Request(self.url, data=data, headers=headers, method="POST")
+        req.lrtf_cookie_jar = self._cookies
+        req.lrtf_origin = self._origin
         try:
             with urlopen(req, timeout=self.timeout) as resp:
-                body = resp.read()
+                body = _read_limited(resp, self.max_response_bytes)
         except HTTPError as exc:
             if exc.code == 429:
                 message = "RateLimitError: 429"
@@ -97,7 +186,8 @@ class HttpTarget:
                 raise RuntimeError(message) from exc
             short_body = ""
             try:
-                short_body = exc.read().decode("utf-8", "replace")
+                raw = _read_limited(exc, self.max_response_bytes)
+                short_body = raw.decode("utf-8", "replace")
             except Exception:
                 short_body = ""
             short_body = " ".join(short_body.split())[:200]

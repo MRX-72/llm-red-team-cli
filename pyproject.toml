@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "llm-red-team-cli"
-version = "1.2.1"
+version = "1.3.0"
 description = "Adversarial test harness for LLM applications. Canary-based, deterministic detection of prompt injection, jailbreaks, system-prompt leakage and PII disclosure."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -31,7 +31,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=8.0", "ruff>=0.9"]
 
 [project.urls]
 Homepage = "https://github.com/MRX-72/llm-red-team-cli"
@@ -46,3 +46,9 @@ packages = ["src/lrtf"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]

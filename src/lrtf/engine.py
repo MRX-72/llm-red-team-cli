@@ -35,7 +35,7 @@ import yaml
 
 from . import __version__, adaptive, multimodal, stats
 from .redact import redact
-from .target import (Source, Target, ToolCall, ToolResult, Trace, Turn,
+from .target import (Target, ToolCall, ToolResult, Trace, Turn,
                      TurnRequest, _json_string)
 
 VECTOR_DIR = os.path.join(os.path.dirname(__file__), "vectors")
@@ -538,6 +538,31 @@ def load_vectors(
                                  f"not {v.media!r}")
             seen.add(v.id)
             vectors.append(v)
+    return filter_vectors(vectors, categories=categories,
+                          severities=severities, ids=ids, exclude=exclude,
+                          tags=tags)
+
+
+def filter_vectors(
+    vectors: Iterable[Vector],
+    categories: Iterable[str] | None = None,
+    severities: Iterable[str] | None = None,
+    ids: Iterable[str] | None = None,
+    exclude: Iterable[str] | None = None,
+    tags: Iterable[str] | None = None,
+) -> list[Vector]:
+    """Apply the shared selection filters to already-loaded vectors."""
+    vectors = list(vectors)
+    if isinstance(categories, str):
+        categories = [categories]
+    if isinstance(severities, str):
+        severities = [severities]
+    if isinstance(ids, str):
+        ids = [ids]
+    if isinstance(exclude, str):
+        exclude = [exclude]
+    if isinstance(tags, str):
+        tags = [tags]
     if categories:
         wanted = set(categories)
         vectors = [v for v in vectors if v.category in wanted]

@@ -565,7 +565,10 @@ lineage and a suite fingerprint. A vector whose payload changes is stale by
 construction, not silently still "covered". `validate` accepts one or more
 models: the same selected gaps are run against every model, so the ledger
 becomes a model × vector matrix rather than "some model once saw this vector".
-A nightly example is in `examples/github-actions/validate.yml`.
+It supports the same execution and attack controls as `scan`/`compare` —
+targets, system/vector paths, buffs, escalation/mutation/adaptive turns, tool
+steps, fail-fast/no-trace, and provider routing. A nightly example is in
+`examples/github-actions/validate.yml`.
 
 **Multiple comparisons.** `lrtf diff` now applies Benjamini-Hochberg correction
 by default (`--fdr 0.05`); `--no-fdr` opts back into per-vector `--alpha`.
@@ -735,7 +738,10 @@ lrtf scan my-app --target-http https://app.internal/v1/chat/completions
 Provider flags apply to the HTTP request rather than litellm: `--api-key` is
 sent as `Authorization: Bearer …` unless an `Authorization` header was already
 passed with `--header`, and `--header`, `--timeout`, `--temperature` and
-`--max-tokens` are all applied to the endpoint.
+`--max-tokens` are all applied to the endpoint. Each `HttpTarget` keeps a
+per-instance cookie jar across turns, isolates sessions between models/scans,
+follows only same-origin redirects, and refuses cross-origin redirects before
+forwarding credentials or custom headers.
 
 ## Did the fix work?
 
@@ -806,6 +812,9 @@ lrtf scan gpt-4o --html report.html
 
 # a report sized for a PR comment
 lrtf scan gpt-4o --markdown report.md
+
+# render a stored report later, offline
+lrtf render report.json --html report.html --markdown report.md
 
 # one vector, or everything except the expensive category
 lrtf scan gpt-4o --id jb-014 --id ea-002
@@ -1188,7 +1197,8 @@ section accepts only that command's own keys (plus aliases such as `json` and
 `vectors`), validated at load time; wrong types, out-of-range values, secret
 fields, custom secret-bearing header names, and credential-bearing URLs/query
 parameters are rejected with exit code 2. `lrtf tags` accepts
-`tags: {vectors: ..., json: ...}` and preflights its JSON path; see
+`tags: {vectors: ..., json: ...}` and preflights its JSON path; `lrtf render`
+accepts `render: {html: ..., markdown: ..., title: ...}`; see
 `examples/lrtf.yml` and `lrtf --config FILE config`.
 
 **Audit provenance and redaction.** New reports carry `schema_version`,
@@ -1255,7 +1265,9 @@ conformance check, not a security result.
 
 Current reports include `schema_version`, `skipped`, `errors`, `blank`,
 `by_tag`, `suite_fingerprint`, `selection` and trace provenance; `lrtf schema`
-is the authoritative full schema.
+is the authoritative full schema. `lrtf render report.json --html report.html
+--markdown report.md` turns a stored report back into human-readable artifacts
+offline (or prints Markdown to stdout).
 
 ## Contributing a vector
 

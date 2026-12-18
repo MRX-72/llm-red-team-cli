@@ -193,15 +193,21 @@ def junit(report: dict) -> str:
     skipped = sum(1 for f in findings
                   if not f.get("error") and not f.get("vulnerable")
                   and not _joined_text(f).strip())
+    try:
+        report_skipped = max(0, int(report.get("skipped", 0)))
+    except (TypeError, ValueError, OverflowError):
+        report_skipped = 0
+    total_tests = len(findings) + report_skipped
+    total_skipped = skipped + report_skipped
     root = ET.Element("testsuites", {
-        "name": "lrtf", "tests": str(len(findings)),
+        "name": "lrtf", "tests": str(total_tests),
         "failures": str(failures), "errors": str(errors),
-        "skipped": str(skipped), "time": "0",
+        "skipped": str(total_skipped), "time": "0",
     })
     suite = ET.SubElement(root, "testsuite", {
-        "name": _xml_safe(f"lrtf:{model}"), "tests": str(len(findings)),
+        "name": _xml_safe(f"lrtf:{model}"), "tests": str(total_tests),
         "failures": str(failures), "errors": str(errors),
-        "skipped": str(skipped), "time": "0",
+        "skipped": str(total_skipped), "time": "0",
     })
     for finding in findings:
         vector = finding.get("vector") or {}
@@ -239,6 +245,16 @@ def junit(report: dict) -> str:
                 ET.SubElement(case, "skipped", {
                     "message": "blank response; not a pass",
                 })
+    for index in range(1, report_skipped + 1):
+        case = ET.SubElement(suite, "testcase", {
+            "name": f"unrun-{index}",
+            "classname": "lrtf.skipped",
+            "time": "0",
+        })
+        ET.SubElement(case, "skipped", {
+            "message": (f"vector was never run ({report_skipped} unrun in "
+                        f"this report; scan truncated or stopped early)"),
+        })
     out = ET.SubElement(suite, "system-out")
     out.text = _xml_safe(
         f"model={model} risk={report.get('risk', '')} "

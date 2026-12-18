@@ -205,7 +205,6 @@ def test_config_cannot_set_positional_arguments(tmp_path):
 
 def test_config_redact_and_fail_on_incomplete_apply(tmp_path, monkeypatch):
     secret = "sk-" + "live-" + "CONFIGSECRET123"
-    v = engine.load_vectors(ids=["jb-003"])[0]
     p = _write_yaml(tmp_path, {
         "version": 1,
         "scan": {"redact": True, "fail_on_incomplete": False},

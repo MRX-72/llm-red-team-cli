@@ -51,3 +51,9 @@ coverage:
 # tags:
 #   vectors: [./our-vectors]
 #   json: lrtf-tags.json
+
+# Offline report rendering (`lrtf render`).
+# render:
+#   html: lrtf-report.html
+#   markdown: lrtf-report.md
+#   title: LRTF scan

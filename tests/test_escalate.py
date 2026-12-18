@@ -1,9 +1,5 @@
 """Tests for adaptive escalation (--escalate)."""
 
-import json
-from unittest.mock import MagicMock, patch
-
-import pytest
 from conftest import flat
 from typer.testing import CliRunner
 

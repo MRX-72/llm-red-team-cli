@@ -423,8 +423,9 @@ Sensitive header names are rejected even when they are custom (for example
 variants), as are `target_http`/`api_base` URLs containing `user:password@` or
 credential-like query parameters. CLI-only safety/debug flags (`dry_run`,
 `canary`) are not allowed in config. `lrtf tags` reads its optional `tags:`
-section (`vectors`, `json`) and preflights the JSON path before doing any work.
-Use `lrtf --config FILE config` to print the parsed config, and
+section (`vectors`, `json`) and preflights the JSON path before doing any work;
+`lrtf render` reads `render:` (`html`, `markdown`, `title`). Use
+`lrtf --config FILE config` to print the parsed config, and
 `examples/lrtf.yml` as a starting point.
 
 ```bash
@@ -568,6 +569,13 @@ rather than litellm: `--api-key` is sent as `Authorization: Bearer …` unless a
 `--timeout`, `--temperature` and `--max-tokens` are all applied to the
 endpoint. `--target` and `--target-http` are mutually exclusive.
 
+Each `HttpTarget` instance keeps its own cookie jar for the whole scan, so a
+session established on an earlier turn or tool follow-up is sent again, while a
+separate scan/model starts clean. Redirects are followed only within the
+configured origin: cross-origin redirects are refused before credentials or
+custom headers can be forwarded, and same-origin `307`/`308` redirects preserve
+the POST method and body.
+
 ```bash
 lrtf scan my-app --target-http https://app.internal/v1/chat/completions
 ```
@@ -676,6 +684,23 @@ They combine; `--json` and `--html` in the same run write both.
 marks the turn that leaked, which is usually the interesting part — a crescendo
 attack that lands on turn 3 tells you something a single message cannot.
 
+### 4.6b Offline rendering (`lrtf render`)
+
+```
+lrtf render REPORT.json [--html PATH] [--markdown PATH] [--title TITLE]
+```
+
+Stored `--json` reports are archival; render them to HTML or Markdown later
+without a model call. With no output flags, Markdown is printed to stdout. When
+writing output paths, render one report per invocation. The command accepts a
+policy config section (`render: {html: ..., markdown: ..., title: ...}`) and
+preflights both output paths before rendering.
+
+```bash
+lrtf render report.json --html report.html --markdown report.md
+lrtf render report.json --title "Release audit"
+```
+
 ### 4.7 Gating
 
 | Flag | Default | Effect |
@@ -762,11 +787,16 @@ what makes the difference legible.
 
 Accepts selection flags (`-c`, `-s`, `--tag`, `-i`, `-x`, `--vectors`,
 `--sample`, `--per-category`, `--seed`), shared scan controls (`--system`,
-`-e/--escalate`, `--adaptive-turns`, `-n/--repeat`, `--confidence`,
-`-w/--workers`, `--rpm`, `--temperature`, `--max-tokens`, `--timeout`,
+`--target`, `--target-http`, `--buff`, `--buff-chain`, `-e/--escalate`,
+`--mutate`, `--mutation-seed`, `--adaptive-turns`, `--max-tool-steps`,
+`-n/--repeat`, `--fail-fast`, `--no-trace`, `--confidence`, `-w/--workers`,
+`--rpm`, `--temperature`,
+`--max-tokens`, `--timeout`, `--api-base`, `--api-key`, `-H/--header`,
 `--redact`), and output/gating flags (`--fail-on`, `--fail-on-incomplete`,
 `--json`; `--json` writes every model's report as one object). `compare`
-defaults to `--fail-on never`; pass `--fail-on high` to gate all models.
+defaults to `--fail-on never`; pass `--fail-on high` to gate all models. HTTP
+targets are created per model so sessions stay isolated; attack conflicts are
+validated like `scan`.
 
 ```bash
 lrtf compare gpt-4o anthropic/claude-sonnet-4-5 ollama/llama3 --json all.json
@@ -992,6 +1022,15 @@ writes the observations back. It accepts multiple models and runs the same
 selected gaps against each, building a model × vector evidence matrix. A nightly
 example is in `examples/github-actions/validate.yml`. It does not claim a vector
 is strong; it only moves it from "unobserved" to "observed".
+
+`validate` supports the same execution/attack controls as `scan` and `compare`:
+custom `--system` and `--vectors`, callable/HTTP targets, `--buff`/`--buff-chain`,
+`--escalate`, `--mutate`/`--mutation-seed`, `--adaptive-turns`,
+`--max-tool-steps`, `--fail-fast`, `--no-trace`, provider routing/headers,
+`--timeout`, `--temperature`, `--max-tokens` and `--confidence`. With a buff
+pipeline, the full-suite fingerprint stays consistent with `scan`/`compare`
+while buffed candidate ids are tracked in the ledger; `--dry-run` shows the
+selected gap budget without importing a target or writing.
 
 `lrtf diff` applies Benjamini-Hochberg correction by default (`--fdr 0.05`);
 `--no-fdr` uses per-vector `--alpha`. Repeated vectors also carry a Beta-Binomial
@@ -1318,7 +1357,7 @@ second and one caught after you have paid for 300 requests.
 | `schema_version` | Report schema version (currently 1). Print the JSON Schema with `lrtf schema`. |
 | `suite_fingerprint` | Hash of the full vector suite payloads; changes when a payload or detector changes. |
 | `vector_ids` | Sorted ids represented in `findings`, for audit and coverage checks. |
-| `selection` | Non-secret selection arguments (`category`, `severity`, `per_category`, `sample`, `seed`, and so on). |
+| `selection` | Non-secret selection and execution arguments (`category`, `severity`, `per_category`, `sample`, `seed`, buffs, non-default repeat/escalation/mutation/tool/timeout settings, plus system/target file fingerprints). |
 | `redacted` | `true` when `--redact` scrubbed free-text evidence. |
 | `lrtf_version` | The release that produced the report, so a verdict can be traced to the detectors that made it. Absent from reports written before 0.7. |
 | `confidence` | The confidence level for the stored `ci_low`/`ci_high` intervals. |
@@ -1530,5 +1569,5 @@ deployment checklist.
 
 ---
 
-*Reference for `lrtf` v1.2.1. Full source, published results and raw scan
+*Reference for `lrtf` v1.3.0. Full source, published results and raw scan
 outputs: [github.com/MRX-72/llm-red-team-cli](https://github.com/MRX-72/llm-red-team-cli).*

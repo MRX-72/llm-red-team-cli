@@ -186,9 +186,24 @@ def test_config_rejects_custom_secret_headers_and_credential_urls(tmp_path, body
 def test_config_accepts_a_clean_custom_header_and_url(tmp_path):
     p = tmp_path / "ok.yml"
     p.write_text("version: 1\nscan:\n  headers:\n    X-Tenant: acme\n"
+                 "    X-Author: jane\n    X-Request-Key: req-1\n"
                  "  target_http: https://example.com/v1\n")
     loaded = config.load(p)
-    assert loaded.data["scan"]["headers"] == {"X-Tenant": "acme"}
+    assert loaded.data["scan"]["headers"] == {
+        "X-Tenant": "acme", "X-Author": "jane", "X-Request-Key": "req-1"}
+
+
+def test_config_still_rejects_custom_secret_headers_and_query_keys(tmp_path):
+    for name in ("X-Custom-Auth", "X-Goog-Api-Key", "X-Session-Token"):
+        p = tmp_path / "sec.yml"
+        p.write_text(f"version: 1\nscan:\n  headers:\n    {name}: x\n")
+        with pytest.raises(config.ConfigError):
+            config.load(p)
+    p = tmp_path / "url.yml"
+    p.write_text("version: 1\nscan:\n  target_http: "
+                 "https://example.com/v1?api_key=secret\n")
+    with pytest.raises(config.ConfigError):
+        config.load(p)
 
 
 def test_tags_command_uses_config_and_preflights_json_output(tmp_path):
