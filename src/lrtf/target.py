@@ -298,8 +298,10 @@ class Trace:
                    for t in turns if isinstance(t, dict)]
             if isinstance(turns, list) else [],
             target=dict(target) if isinstance(target, dict) else {},
-            version=version if isinstance(version, int) else 1,
-            requests=requests if isinstance(requests, int) and requests >= 0 else 0,
+            version=(version if isinstance(version, int)
+                     and not isinstance(version, bool) and version >= 1 else 1),
+            requests=(requests if isinstance(requests, int)
+                      and not isinstance(requests, bool) and requests >= 0 else 0),
         )
 
     @classmethod

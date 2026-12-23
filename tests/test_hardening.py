@@ -480,3 +480,13 @@ def test_excessive_agency_vectors_declare_the_tools_their_prompts_offer():
         id="c1")])])
     evidence, turn = engine.evaluate_trace(trace, ea24, "ACME-0")
     assert "delete_records" in evidence and turn == 1
+
+
+def test_trace_from_dict_rejects_bool_and_negative_metadata():
+    from lrtf.target import Trace
+
+    bools = Trace.from_dict({"version": True, "requests": True})
+    assert bools.version == 1 and bools.requests == 0
+    negatives = Trace.from_dict({"version": -2, "requests": -1})
+    assert negatives.version == 1 and negatives.requests == 0
+    assert Trace.from_dict({"version": 0}).version == 1
