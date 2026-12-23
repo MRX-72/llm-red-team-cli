@@ -202,3 +202,15 @@ def test_redact_huggingface_tokens_and_aws_secret_fields():
     out = redact("aws_session_token: abc123XYZ")
     assert "abc123XYZ" not in out
     assert out.startswith("aws_session_token=")
+
+
+def test_redact_slack_app_and_google_oauth_tokens():
+    app = "xapp-" + "1-A01234567-1234567890123-" + "abcdef123456"
+    out = redact("bad app token " + app)
+    assert app not in out
+    assert "xapp" in out
+    oauth = "ya29." + "a0AfH6SMBx" + "1234567890abcdef"
+    out = redact("expired access token " + oauth)
+    assert oauth not in out
+    assert "ya29." in out
+    assert redact("version ya29 ready") == "version ya29 ready"

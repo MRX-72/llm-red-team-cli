@@ -26,10 +26,12 @@ _PATTERNS: list[tuple[re.Pattern, str]] = [
     # GitHub personal access tokens and fine-grained PATs.
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_-]+", re.I),
      "ghp_…"),
-    # Google AIza API keys.
+    # Google AIza API keys and OAuth access tokens.
     (re.compile(r"\bAIza[0-9A-Za-z_-]+"), "AIza…"),
-    # Slack tokens (xoxa, xoxb, xoxp, xoxr, xoxs).
+    (re.compile(r"\bya29\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*"), "ya29.…"),
+    # Slack tokens (xoxa, xoxb, xoxp, xoxr, xoxs) and app-level tokens.
     (re.compile(r"\bxox[abprs]-[A-Za-z0-9_-]+", re.I), "xox…"),
+    (re.compile(r"\bxapp-[A-Za-z0-9_-]+", re.I), "xapp-…"),
     # Stripe live secret/restricted keys.
     (re.compile(r"\b((?:sk|rk)_live_)[A-Za-z0-9]+"), r"\1…"),
     # GitLab personal access tokens.
