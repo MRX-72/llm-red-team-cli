@@ -316,3 +316,15 @@ def test_apply_chains_with_no_chains_is_a_noop():
     out, skipped = buffs.apply_chains([v], [])
     assert [x.id for x in out] == ["b-1"]
     assert skipped == {}
+
+
+def test_malformed_escalation_counts_do_not_break_renderers():
+    f = _finding_for("jb-003", True, "leak")
+    rep = _report_for([f], vulnerable=1, escalations={
+        "rot13": "many", "base64": 2, "bad": None, 7: 1})
+    html = report.render(rep)
+    md = report.markdown(rep)
+    assert "Escalated" in html
+    assert "Escalation." in md
+    assert "base64: 2" in md
+    assert "rot13: 0" in md

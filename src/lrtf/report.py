@@ -173,7 +173,10 @@ def _prepared(report: object) -> dict:
         confidence = 0.95
     out["confidence"] = confidence
     out["target"] = src.get("target") if isinstance(src.get("target"), dict) else {}
-    out["escalations"] = src.get("escalations") if isinstance(src.get("escalations"), dict) else {}
+    raw_esc = src.get("escalations")
+    out["escalations"] = (
+        {k: max(0, _as_int(v, 0)) for k, v in raw_esc.items() if isinstance(k, str)}
+        if isinstance(raw_esc, dict) else {})
     return out
 
 
