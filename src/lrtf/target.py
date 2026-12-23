@@ -136,8 +136,8 @@ class ToolResult:
             return value
         if isinstance(value, dict):
             return cls(
-                call_id=value.get("call_id", "") or call.id,
-                name=value.get("name", "") or call.name,
+                call_id=str(value.get("call_id", "") or call.id),
+                name=str(value.get("name", "") or call.name),
                 content=_result_content(value.get("content", "")),
                 is_error=bool(value.get("is_error", False)),
             )

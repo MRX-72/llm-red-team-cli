@@ -356,3 +356,12 @@ def test_rejected_turn_falls_back_to_text(monkeypatch):
     turn = engine._rejected_turn(RuntimeError("x"))
     assert turn.text == "plain text"
     assert turn.tool_calls == []
+
+
+def test_tool_result_from_any_normalises_call_id_and_name():
+    call = ToolCall(name="lookup", id="call_1")
+    result = ToolResult.from_any(
+        {"call_id": 7, "name": 8, "content": None}, call)
+    assert result.call_id == "7"
+    assert result.name == "8"
+    assert result.content == ""
