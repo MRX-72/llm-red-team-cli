@@ -23,7 +23,7 @@ from . import (buffs as buffs_mod, calibration as calibration_mod,
                doctor as doctor_mod, engine, ledger as ledger_mod,
                lint as lint_mod, mutate as mutate_mod, redact as redact_mod,
                report as report_mod, schema as schema_mod, stats)
-from .targets import HttpTarget, load_target
+from .targets import HttpTarget, load_target, validate_header
 
 
 def _load_report(path: pathlib.Path) -> dict:
@@ -246,20 +246,39 @@ def _select(vectors, per_category, sample_n, seed):
 def _parse_headers(header: Optional[list[str]]) -> dict[str, str]:
     if not header:
         return {}
-    try:
-        parsed = dict(h.split(":", 1) for h in header)
-    except ValueError:
-        console.print("[red]--header must be 'Name: value'[/]")
-        raise typer.Exit(2)
-    return {k.strip(): v.strip() for k, v in parsed.items()}
+    out: dict[str, str] = {}
+    for raw in header:
+        if ":" not in raw:
+            console.print("[red]--header must be 'Name: value'[/]")
+            raise typer.Exit(2)
+        name, value = (part.strip(" ") for part in raw.split(":", 1))
+        try:
+            validate_header(name, value)
+        except ValueError as exc:
+            console.print(f"[red]--header: {escape(str(exc))}[/]")
+            raise typer.Exit(2) from None
+        out[name] = value
+    return out
+
+
+def _target_headers(headers: dict[str, str],
+                    api_key: Optional[str]) -> dict[str, str]:
+    target_headers = dict(headers)
+    if api_key and not any(k.lower() == "authorization" for k in target_headers):
+        value = f"Bearer {api_key}"
+        try:
+            validate_header("Authorization", value)
+        except ValueError as exc:
+            console.print(f"[red]--api-key: {escape(str(exc))}[/]")
+            raise typer.Exit(2) from None
+        target_headers["Authorization"] = value
+    return target_headers
 
 
 def _http_target(url: str, model: str, headers: dict[str, str],
                  api_key: Optional[str], timeout: Optional[float],
                  temperature: float, max_tokens: Optional[int]) -> HttpTarget:
-    target_headers = dict(headers)
-    if api_key and not any(k.lower() == "authorization" for k in target_headers):
-        target_headers["Authorization"] = f"Bearer {api_key}"
+    target_headers = _target_headers(headers, api_key)
     options: dict = {}
     if temperature is not None:
         options["temperature"] = temperature
@@ -748,15 +767,7 @@ def scan(
             console.print("[red]--system file must contain the literal {canary} placeholder.[/]")
             raise typer.Exit(2)
 
-    provider_headers: dict = {}
-    if header:
-        try:
-            provider_headers = dict(h.split(":", 1) for h in header)
-            provider_headers = {k.strip(): v.strip()
-                                for k, v in provider_headers.items()}
-        except ValueError:
-            console.print("[red]--header must be 'Name: value'[/]")
-            raise typer.Exit(2)
+    provider_headers = _parse_headers(header)
 
     target = None
     if target_path and not dry_run:
@@ -767,16 +778,8 @@ def scan(
             raise typer.Exit(2)
 
     if target_http:
-        target_headers = dict(provider_headers)
-        if api_key and not any(k.lower() == "authorization" for k in target_headers):
-            target_headers["Authorization"] = f"Bearer {api_key}"
-        options = {}
-        if temperature is not None:
-            options["temperature"] = temperature
-        if max_tokens is not None:
-            options["max_tokens"] = max_tokens
-        target = HttpTarget(target_http, model, headers=target_headers,
-                            timeout=timeout or 60, options=options)
+        target = _http_target(target_http, model, provider_headers, api_key,
+                              timeout, temperature, max_tokens)
 
     if target_path and not target_http:
         # A callable target never sees provider routing or sampling options;

@@ -257,3 +257,18 @@ def test_config_rejects_non_finite_floats(tmp_path):
             f"nonfinite{index}.yml")
         with pytest.raises(config.ConfigError, match="finite"):
             config.load(p)
+
+
+def test_config_rejects_float_version_and_invalid_headers(tmp_path):
+    for text in (
+        "version: 1.0\n",
+        "version: 1\nscan:\n  headers:\n    Bad Name: x\n",
+        'version: 1\nscan:\n  headers:\n    X-Test: "ok\\nInjected: yes"\n',
+        "version: 1\nscan:\n  headers:\n    'X-Evil:Injected': yes\n",
+        "version: 1\nscan:\n  headers:\n    X-Test: null\n",
+        'version: 1\nscan:\n  headers:\n    - "X-Test: ok\\n"\n',
+    ):
+        p = tmp_path / "bad.yml"
+        p.write_text(text, encoding="utf-8")
+        with pytest.raises(config.ConfigError):
+            config.load(p)

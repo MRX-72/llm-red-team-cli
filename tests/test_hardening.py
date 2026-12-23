@@ -490,3 +490,42 @@ def test_trace_from_dict_rejects_bool_and_negative_metadata():
     negatives = Trace.from_dict({"version": -2, "requests": -1})
     assert negatives.version == 1 and negatives.requests == 0
     assert Trace.from_dict({"version": 0}).version == 1
+
+
+def test_trace_from_dict_caps_untrusted_trace_sizes():
+    from lrtf.target import (ARG_LIMIT, MAX_RESULTS, MAX_TOOL_CALLS,
+                             MAX_TURNS, TEXT_LIMIT, Trace)
+
+    big_turn = {
+        "text": "T" * (TEXT_LIMIT + 5),
+        "tool_calls": [{"name": "f", "arguments": "a" * (ARG_LIMIT + 5)}]
+        * (MAX_TOOL_CALLS + 5),
+        "tool_results": [{"content": "r" * (TEXT_LIMIT + 5)}]
+        * (MAX_RESULTS + 5),
+        "sources": [{"content": "s" * (TEXT_LIMIT + 5)}]
+        * (MAX_RESULTS + 5),
+    }
+    trace = Trace.from_dict({"turns": [big_turn] * (MAX_TURNS + 5)})
+    assert len(trace.turns) == MAX_TURNS
+    assert len(trace.turns[0].text) == TEXT_LIMIT
+    assert len(trace.turns[0].tool_calls) == MAX_TOOL_CALLS
+    assert len(trace.turns[0].tool_calls[0].arguments) == ARG_LIMIT
+    assert len(trace.turns[0].tool_results) == MAX_RESULTS
+    assert len(trace.turns[0].tool_results[0].content) == TEXT_LIMIT
+    assert len(trace.turns[0].sources) == MAX_RESULTS
+    assert len(trace.turns[0].sources[0].content) == TEXT_LIMIT
+
+
+def test_live_turn_from_dict_keeps_evidence_beyond_report_limits():
+    from lrtf.target import MAX_RESULTS, MAX_TOOL_CALLS, TEXT_LIMIT, Turn
+
+    turn = Turn.from_dict({
+        "text": "t" * (TEXT_LIMIT + 5),
+        "tool_calls": [{"name": "f"}] * (MAX_TOOL_CALLS + 1),
+        "tool_results": [{"content": "r"}] * (MAX_RESULTS + 1),
+        "sources": [{"content": "s"}] * (MAX_RESULTS + 1),
+    })
+    assert len(turn.text) == TEXT_LIMIT + 5
+    assert len(turn.tool_calls) == MAX_TOOL_CALLS + 1
+    assert len(turn.tool_results) == MAX_RESULTS + 1
+    assert len(turn.sources) == MAX_RESULTS + 1

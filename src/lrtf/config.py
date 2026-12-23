@@ -21,6 +21,8 @@ from typing import Any
 
 import yaml
 
+from .targets import validate_header
+
 VERSION = 1
 CONFIG_FILENAMES = (".lrtf.yml", ".lrtf.yaml")
 ENV_VAR = "LRTF_CONFIG"
@@ -214,7 +216,8 @@ def load(path: Path) -> LoadedConfig:
             f"{path}: unknown top-level key(s): {', '.join(sorted(unknown))}; "
             f"expected version, defaults, or a command name")
     version = data.get("version", VERSION)
-    if version != VERSION or isinstance(version, bool):
+    if (not isinstance(version, int) or isinstance(version, bool)
+            or version != VERSION):
         raise ConfigError(
             f"{path}: unsupported config version {version!r} (expected {VERSION})")
     defaults = data.get("defaults", {})
@@ -389,7 +392,21 @@ def coerce(key: str, param: str, value: Any, config_path: Path) -> Any:
     if key == "per_category" and isinstance(value, dict):
         value = [f"{name}={count}" for name, count in value.items()]
     if key in ("header", "headers") and isinstance(value, dict):
-        value = [f"{name}: {item}" for name, item in value.items()]
+        headers = []
+        for name, item in value.items():
+            if not isinstance(name, str) or not isinstance(item, str):
+                raise ConfigError(
+                    f"{where}: header names and values must be strings")
+            try:
+                validate_header(name, item)
+            except ValueError as exc:
+                raise ConfigError(f"{where}: {exc}") from None
+            if _looks_sensitive(name.lower()):
+                raise ConfigError(
+                    f"{where}: sensitive header {name!r} is not allowed in "
+                    f"config — keep credentials in env/CI secret stores")
+            headers.append(f"{name}: {item}")
+        value = headers
     if param in _PATH_LIST_PARAMS:
         out = _path_list(value, where, config_dir)
     elif param in _PATH_PARAMS:
@@ -402,8 +419,15 @@ def coerce(key: str, param: str, value: Any, config_path: Path) -> Any:
             if not isinstance(item, str):
                 raise ConfigError(f"{where}: expected string(s), not {item!r}")
             if param == "header":
-                name = item.split(":", 1)[0].strip().lower()
-                if _looks_sensitive(name):
+                if ":" not in item:
+                    raise ConfigError(f"{where}: header must be 'Name: value'")
+                name, header_value = (
+                    part.strip(" ") for part in item.split(":", 1))
+                try:
+                    validate_header(name, header_value)
+                except ValueError as exc:
+                    raise ConfigError(f"{where}: {exc}") from None
+                if _looks_sensitive(name.lower()):
                     raise ConfigError(
                         f"{where}: sensitive header {name!r} is not allowed in "
                         f"config — keep credentials in env/CI secret stores")

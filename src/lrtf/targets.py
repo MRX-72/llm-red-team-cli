@@ -15,7 +15,9 @@ import http.cookiejar
 import importlib.util
 import json
 import os
+import re
 import urllib.parse
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 from urllib.error import HTTPError
@@ -104,6 +106,33 @@ def _read_limited(stream, limit: int) -> bytes:
     return data
 
 
+_HEADER_NAME = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
+_HEADER_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
+
+
+def validate_header(name: object, value: object) -> None:
+    """Reject a header that cannot be sent or would inject another header."""
+    if not isinstance(name, str) or not _HEADER_NAME.fullmatch(name):
+        raise ValueError(f"invalid HTTP header name: {name!r}")
+    if not isinstance(value, str):
+        raise ValueError(f"HTTP header {name!r} value must be a string")
+    if _HEADER_CONTROL.search(value):
+        raise ValueError(
+            f"HTTP header {name!r} value contains control characters")
+    try:
+        value.encode("ascii")
+    except UnicodeEncodeError:
+        raise ValueError(
+            f"HTTP header {name!r} value is not encodable as ASCII") from None
+
+
+def validate_headers(headers: object) -> None:
+    if not isinstance(headers, Mapping):
+        raise ValueError("headers must be a mapping")
+    for name, value in headers.items():
+        validate_header(name, value)
+
+
 def _sanitize_url(url: str) -> str:
     """``url`` with userinfo, query and fragment removed.
 
@@ -134,6 +163,8 @@ class HttpTarget:
     kind = "http"
 
     def __post_init__(self) -> None:
+        if self.headers is not None:
+            validate_headers(self.headers)
         self.name = _sanitize_url(self.url)
         try:
             self._origin = _origin(self.url)

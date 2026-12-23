@@ -27,7 +27,7 @@ def test_buff_chain_dedupes_chains_and_rejects_unknown_or_empty():
     assert len(out) == 1
     with pytest.raises(ValueError, match="unknown buff"):
         buffs.apply_chains([v], ["base64+nope"])
-    with pytest.raises(ValueError, match="at least one"): 
+    with pytest.raises(ValueError, match="at least one"):
         buffs.apply_chains([v], [" + "])
 
 

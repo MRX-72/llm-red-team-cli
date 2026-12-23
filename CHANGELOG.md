@@ -9,6 +9,25 @@
   the best-earning operator, seeded epsilon-greedy exploration, prompt-content
   deduplication, operator retirement after repeated zero-reward refusals, and early stopping
   after three non-improving mutations. Findings carry a replayable `playbook`.
+- HTTP header names and values are validated before scans and in `HttpTarget`
+  (token names, no control characters, ASCII values), so malformed CLI/config
+  headers and `--api-key` values fail early instead of leaking into a request.
+  Header parsing is shared by `scan`, `compare`, and `validate`.
+- Untrusted report traces loaded through `Trace.from_dict` are capped to the
+  same turn, tool-call, result, and source limits used when serialising them.
+
+### Fixed
+
+- Report rendering normalizes malformed escalation counts, prompt/turn text,
+  and trace tool entries instead of crashing on hand-edited reports.
+- SARIF and JUnit exports ignore non-list `findings` fields and malformed tool
+  vectors; `provider_tools` skips malformed tool entries.
+- Trace and resumed-result metadata reject booleans and negative counts;
+  coverage prefers parseable timestamps; infinite `max_age_days` means no
+  expiry; ledger recording skips error/blank findings without creating entries.
+- Credential redaction covers HTTP target error bodies, Hugging Face tokens,
+  AWS secret/session fields, Slack app-level tokens, and Google OAuth access
+  tokens; config rejects non-finite floats and non-integer versions.
 
 ## 1.3.0
 

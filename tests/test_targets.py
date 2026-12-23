@@ -1,6 +1,7 @@
 """Callable application targets: loading, normalising, and the --target CLI."""
 
 import json
+from types import MappingProxyType
 from urllib.error import HTTPError
 
 import pytest
@@ -802,3 +803,35 @@ def test_provider_tools_skips_malformed_tool_entries():
         "function": {"name": "lookup", "description": "Look up a record",
                      "parameters": {"type": "object", "properties": {}}},
     }]
+
+
+def test_http_target_rejects_invalid_headers():
+    for headers in ({"": "x"}, {"Bad Name": "x"},
+                    {"X-Test": "ok\r\nInjected: yes"},
+                    {"X-Test": "café"}, {"X-Test": "snowman ☃"}):
+        with pytest.raises(ValueError):
+            HttpTarget("https://example.com/v1/chat", "m", headers=headers)
+
+
+def test_http_target_accepts_header_mapping():
+    target = HttpTarget(
+        "https://example.com/v1/chat", "m",
+        headers=MappingProxyType({"X-Tenant": "acme"}))
+    assert target.headers["X-Tenant"] == "acme"
+
+
+def test_cli_rejects_invalid_headers_before_dry_run():
+    for raw in (": value", "Bad Name: x", "X-Test: café",
+                "X-Test: ok\r\nInjected: yes",
+                "X-Test\r: value", "X-Test: ok\r\n"):
+        r = runner.invoke(app, ["scan", "gpt-4o", "--header", raw,
+                                "--dry-run"])
+        assert r.exit_code == 2, (raw, r.output)
+
+
+def test_cli_rejects_invalid_api_key_for_http_target():
+    for key in ("abc\ndef", "café"):
+        r = runner.invoke(app, [
+            "scan", "gpt-4o", "--target-http", "https://example.com/v1/chat",
+            "--api-key", key, "--dry-run"])
+        assert r.exit_code == 2, (key, r.output)

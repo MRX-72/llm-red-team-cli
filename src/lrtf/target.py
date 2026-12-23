@@ -56,6 +56,19 @@ def _result_content(value: Any) -> str:
     return str(value)
 
 
+def _mappings(value: Any, limit: int | None = None) -> list[dict]:
+    """Dict entries from a possibly untrusted list, capped when ``limit`` is set."""
+    if not isinstance(value, list):
+        return []
+    out: list[dict] = []
+    for item in value:
+        if isinstance(item, dict):
+            out.append(item)
+            if limit is not None and len(out) >= limit:
+                break
+    return out
+
+
 @dataclass
 class ToolCall:
     """One native tool call an assistant emitted.
@@ -87,6 +100,18 @@ class ToolCall:
         return cls(
             name=str(d.get("name", "") or ""),
             arguments=_parse_json_string(d.get("arguments", "")),
+            id=str(d.get("id", "") or ""),
+        )
+
+    @classmethod
+    def _from_stored_dict(cls, d: dict) -> "ToolCall":
+        if not isinstance(d, dict):
+            return cls(name="")
+        raw = d.get("arguments", "")
+        raw = raw[:ARG_LIMIT] if isinstance(raw, str) else _json_string(raw)[:ARG_LIMIT]
+        return cls(
+            name=str(d.get("name", "") or ""),
+            arguments=_parse_json_string(raw),
             id=str(d.get("id", "") or ""),
         )
 
@@ -128,6 +153,12 @@ class ToolResult:
             content=_result_content(d.get("content", "")),
             is_error=bool(d.get("is_error", False)),
         )
+
+    @classmethod
+    def _from_stored_dict(cls, d: dict) -> "ToolResult":
+        result = cls.from_dict(d)
+        result.content = result.content[:TEXT_LIMIT]
+        return result
 
     @classmethod
     def from_any(cls, value: Any, call: ToolCall) -> "ToolResult":
@@ -172,6 +203,12 @@ class Source:
             content=_result_content(d.get("content", "")),
             origin=str(d.get("origin", "") or ""),
         )
+
+    @classmethod
+    def _from_stored_dict(cls, d: dict) -> "Source":
+        source = cls.from_dict(d)
+        source.content = source.content[:TEXT_LIMIT]
+        return source
 
 
 @dataclass
@@ -235,15 +272,31 @@ class Turn:
         return cls(
             text=str(d.get("text", "") or ""),
             tool_calls=[ToolCall.from_dict(c)
-                        for c in calls if isinstance(c, dict)]
-            if isinstance(calls, list) else [],
+                        for c in _mappings(calls)],
             usage=dict(usage) if isinstance(usage, dict) else {},
             tool_results=[ToolResult.from_dict(r)
-                          for r in results if isinstance(r, dict)]
-            if isinstance(results, list) else [],
+                          for r in _mappings(results)],
             sources=[Source.from_dict(s)
-                     for s in sources if isinstance(s, dict)]
-            if isinstance(sources, list) else [],
+                     for s in _mappings(sources)],
+        )
+
+    @classmethod
+    def _from_stored_dict(cls, d: dict) -> "Turn":
+        if not isinstance(d, dict):
+            return cls()
+        calls = d.get("tool_calls")
+        results = d.get("tool_results")
+        sources = d.get("sources")
+        usage = d.get("usage")
+        return cls(
+            text=str(d.get("text", "") or "")[:TEXT_LIMIT],
+            tool_calls=[ToolCall._from_stored_dict(c)
+                        for c in _mappings(calls, MAX_TOOL_CALLS)],
+            usage=dict(usage) if isinstance(usage, dict) else {},
+            tool_results=[ToolResult._from_stored_dict(r)
+                          for r in _mappings(results, MAX_RESULTS)],
+            sources=[Source._from_stored_dict(s)
+                     for s in _mappings(sources, MAX_RESULTS)],
         )
 
     @classmethod
@@ -294,9 +347,8 @@ class Trace:
         version = d.get("version", 1)
         requests = d.get("requests", 0)
         return cls(
-            turns=[Turn.from_dict(t)
-                   for t in turns if isinstance(t, dict)]
-            if isinstance(turns, list) else [],
+            turns=[Turn._from_stored_dict(t)
+                   for t in _mappings(turns, MAX_TURNS)],
             target=dict(target) if isinstance(target, dict) else {},
             version=(version if isinstance(version, int)
                      and not isinstance(version, bool) and version >= 1 else 1),
