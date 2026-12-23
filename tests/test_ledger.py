@@ -81,3 +81,17 @@ def test_infinite_max_age_keeps_old_observations_fresh():
         ledger.empty([_v()]), [_v()])
     assert ledger.observations(data, max_age_days=float("inf")).get("v1")
     assert ledger.stale_count(data, [_v()], max_age_days=float("inf")) == 0
+
+
+def test_record_does_not_write_entries_for_error_or_blank_only_findings():
+    data = ledger.record(
+        _report([_finding(error="RateLimitError"), _finding(response="  ")]),
+        ledger.empty([_v()]), [_v()])
+    assert data["entries"] == {}
+
+    good = ledger.record(_report([_finding()]), ledger.empty([_v()]), [_v()])
+    bad = _finding(error="boom")
+    bad["vector"] = dict(bad["vector"], title="changed")
+    kept = ledger.record(_report([bad]), good, [_v()])
+    assert kept["entries"]["v1"]["title"] == "v1"
+    assert len(kept["entries"]["v1"]["observations"]) == 1

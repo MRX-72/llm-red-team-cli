@@ -142,6 +142,9 @@ def record(report: dict, data: dict, vectors: Iterable[Vector],
         vid = vector.get("id")
         if not isinstance(vid, str):
             continue
+        obs = _obs(finding, model, target, scanned, suite, canary)
+        if obs["error"] or obs["blank"]:
+            continue
         entry = out["entries"].get(vid)
         if not isinstance(entry, dict):
             entry = {
@@ -155,9 +158,6 @@ def record(report: dict, data: dict, vectors: Iterable[Vector],
         entry["category"] = str(vector.get("category", entry.get("category", "")))
         entry["severity"] = str(vector.get("severity", entry.get("severity", "")))
         entry["title"] = str(vector.get("title", entry.get("title", "")))
-        obs = _obs(finding, model, target, scanned, suite, canary)
-        if obs["error"] or obs["blank"]:
-            continue
         key = (obs["model"], obs["scanned_at"], obs["mutation"],
                obs["target"], obs["scan"])
         existing = entry.get("observations")
