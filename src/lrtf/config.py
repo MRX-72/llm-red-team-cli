@@ -11,6 +11,7 @@ against the config file, so a committed policy behaves the same from any cwd.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import urllib.parse
@@ -326,9 +327,12 @@ def _float(value: Any, where: str) -> float:
     if isinstance(value, bool):
         raise ConfigError(f"{where}: expected a number, not {value!r}")
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         raise ConfigError(f"{where}: expected a number, not {value!r}") from None
+    if not math.isfinite(number):
+        raise ConfigError(f"{where}: expected a finite number, not {value!r}")
+    return number
 
 
 def _path_list(value: Any, where: str, config_dir: Path) -> list[Path]:

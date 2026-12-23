@@ -248,3 +248,12 @@ def test_config_rejects_cli_only_flags_and_sensitive_headers(tmp_path):
         p = _write_yaml(tmp_path, {"version": 1, **data})
         with pytest.raises(config.ConfigError):
             config.load(p)
+
+
+def test_config_rejects_non_finite_floats(tmp_path):
+    for index, value in enumerate((float("nan"), float("inf"), float("-inf"))):
+        p = _write_yaml(
+            tmp_path, {"version": 1, "scan": {"timeout": value}},
+            f"nonfinite{index}.yml")
+        with pytest.raises(config.ConfigError, match="finite"):
+            config.load(p)
