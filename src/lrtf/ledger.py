@@ -180,7 +180,7 @@ def dumps(data: dict) -> str:
 
 
 def _fresh(obs: dict, max_age_days: float | None) -> bool:
-    if max_age_days is None:
+    if max_age_days is None or max_age_days == float("inf"):
         return True
     try:
         raw = obs.get("scanned_at", "")

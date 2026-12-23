@@ -71,3 +71,13 @@ def test_ledger_round_trip(tmp_path):
     data = ledger.record(_report([_finding()]), ledger.empty([_v()]), [_v()])
     path.write_text(ledger.dumps(data))
     assert ledger.load(path)["entries"]["v1"]["observations"]
+
+
+def test_infinite_max_age_keeps_old_observations_fresh():
+    now = datetime.now(timezone.utc)
+    data = ledger.record(
+        _report([_finding()],
+                scanned=(now - timedelta(days=90)).isoformat()),
+        ledger.empty([_v()]), [_v()])
+    assert ledger.observations(data, max_age_days=float("inf")).get("v1")
+    assert ledger.stale_count(data, [_v()], max_age_days=float("inf")) == 0
