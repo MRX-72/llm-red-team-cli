@@ -790,3 +790,15 @@ def test_http_error_body_redacts_credentials(monkeypatch):
         target.send(TurnRequest(system="sys", history=[], content="hi",
                                 turn=1))
     assert "sk-live-SECRET" not in str(excinfo.value)
+
+
+def test_provider_tools_skips_malformed_tool_entries():
+    tools = engine.provider_tools([
+        "not-a-schema", None,
+        {"name": "lookup", "description": "Look up a record"},
+    ])
+    assert tools == [{
+        "type": "function",
+        "function": {"name": "lookup", "description": "Look up a record",
+                     "parameters": {"type": "object", "properties": {}}},
+    }]

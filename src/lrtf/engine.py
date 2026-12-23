@@ -1207,7 +1207,9 @@ def provider_tools(tools: list[dict] | None) -> list[dict] | None:
         return tools
     out: list[dict] = []
     for tool in tools:
-        if isinstance(tool, dict) and isinstance(tool.get("function"), dict):
+        if not isinstance(tool, dict):
+            continue
+        if isinstance(tool.get("function"), dict):
             out.append(tool)
             continue
         fn = dict(tool)
