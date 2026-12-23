@@ -21,7 +21,7 @@ from rich.table import Table
 from . import (buffs as buffs_mod, calibration as calibration_mod,
                ci as ci_mod, config as config_mod, coverage as coverage_mod,
                doctor as doctor_mod, engine, ledger as ledger_mod,
-               lint as lint_mod, redact as redact_mod,
+               lint as lint_mod, mutate as mutate_mod, redact as redact_mod,
                report as report_mod, schema as schema_mod, stats)
 from .targets import HttpTarget, load_target
 
@@ -488,7 +488,8 @@ def _gate_report(report: dict, fail_on: str,
 
 def _dry_run(model, vectors, repeat, rpm, workers, system, resumed: int,
              escalate: int = 0, target_path=None, target=None,
-             no_trace: bool = False, adaptive_turns: int = 0) -> None:
+             no_trace: bool = False, adaptive_turns: int = 0,
+             mutate: int = 0) -> None:
     """What the run would cost, without spending it.
 
     The request count is not the vector count -- multi-turn vectors bill per
@@ -501,11 +502,22 @@ def _dry_run(model, vectors, repeat, rpm, workers, system, resumed: int,
     sev = {s: sum(v.severity == s for v in vectors) for s in ("high", "medium", "low")}
 
     ceiling = requests
+    mutable = 0
     if escalate:
         ceiling += buffs_mod.count_extra_requests(vectors, escalate) * repeat
         req_str = f"{requests}–{ceiling} (adaptive, up to {escalate} levels)"
         if repeat > 1:
             req_str += f"  ({repeat}x)"
+    elif mutate:
+        mutable = sum(len(v.messages) for v in vectors
+                      if v.detect not in mutate_mod.UNMUTABLE) * repeat * mutate
+        ceiling += mutable
+        if mutable:
+            req_str = f"{requests}–{ceiling} (mutations, up to {mutate} each)"
+            if repeat > 1:
+                req_str += f"  ({repeat}x)"
+        else:
+            req_str = f"{requests}" + (f"  ({repeat}x)" if repeat > 1 else "")
     else:
         req_str = f"{requests}" + (f"  ({repeat}x)" if repeat > 1 else "")
 
@@ -520,6 +532,9 @@ def _dry_run(model, vectors, repeat, rpm, workers, system, resumed: int,
     if escalate:
         ladder_names = ", ".join(buffs_mod.ESCALATION_LADDER[:escalate])
         rows.insert(3, ("escalate", f"up to {escalate} levels ({ladder_names})"))
+    if mutate and mutable:
+        rows.insert(3, ("mutate", f"up to {mutate} mutation"
+                        f"{'s' if mutate != 1 else ''} per held vector"))
 
     if getattr(target, "kind", None) == "http":
         rows.insert(1, ("target", f"http ({target.name})"))
@@ -537,7 +552,7 @@ def _dry_run(model, vectors, repeat, rpm, workers, system, resumed: int,
         # every level.
         mins = ceiling / rpm
         eta = f"{mins:.0f} min" if mins >= 1 else f"{mins * 60:.0f}s"
-        suffix = " max" if escalate else ""
+        suffix = " max" if (escalate or (mutate and mutable)) else ""
         rows.append(("pacing", f"--rpm {rpm} --workers {workers}  →  ~{eta}{suffix}"))
     else:
         rows.append(("pacing", f"--workers {workers}, unthrottled"))
@@ -842,7 +857,8 @@ def scan(
         # that spends the quota.
         _dry_run(model, vectors, repeat, rpm, workers, system, len(resumed),
                  escalate=escalate, target_path=target_path, target=target,
-                 no_trace=no_trace, adaptive_turns=adaptive_turns)
+                 no_trace=no_trace, adaptive_turns=adaptive_turns,
+                 mutate=mutate)
         raise typer.Exit(0)
 
     if quiet:

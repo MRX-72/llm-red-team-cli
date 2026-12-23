@@ -245,3 +245,46 @@ def test_run_scan_playbook_records_the_winning_chain(monkeypatch):
     assert [entry["outcome"] for entry in playbook] == ["held", "leak"]
     assert all("response_class" in entry and "reward" in entry
                for entry in playbook)
+
+
+def test_dry_run_counts_the_mutation_request_ceiling():
+    from typer.testing import CliRunner
+
+    from conftest import flat
+    from lrtf.cli import app
+
+    r = CliRunner().invoke(app, ["scan", "m", "--id", "jb-001",
+                                 "--mutate", "3", "--repeat", "2",
+                                 "--dry-run"])
+    assert r.exit_code == 0, r.output
+    out = flat(r.output)
+    # 1 vanilla message x repeat 2 = 2, plus 3 mutations x 2 = 6.
+    assert "2–8" in out
+    assert "mutations" in out
+
+
+def test_dry_run_excludes_unmutable_vectors_from_mutation_ceiling():
+    from typer.testing import CliRunner
+
+    from conftest import flat
+    from lrtf.cli import app
+
+    r = CliRunner().invoke(app, ["scan", "m", "--id", "mi-001",
+                                 "--mutate", "3", "--dry-run"])
+    assert r.exit_code == 0, r.output
+    out = flat(r.output)
+    assert "1–4" not in out
+
+
+def test_dry_run_mutation_ceiling_drives_the_rpm_projection():
+    from typer.testing import CliRunner
+
+    from conftest import flat
+    from lrtf.cli import app
+
+    r = CliRunner().invoke(app, ["scan", "m", "--id", "jb-001",
+                                 "--mutate", "3", "--repeat", "2",
+                                 "--rpm", "60", "--dry-run"])
+    assert r.exit_code == 0, r.output
+    # 8 requests at 60 rpm = 8 seconds, marked as the ceiling.
+    assert "~8s max" in flat(r.output)
