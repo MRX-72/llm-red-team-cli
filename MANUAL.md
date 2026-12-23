@@ -349,22 +349,30 @@ The ladder advances in ascending order of bypass pressure:
 ### 4.1d Adaptive mutations — response-conditioned search
 
 `--escalate` follows a fixed ladder. `--mutate N` is a seeded search that picks
-the next transformation from the **response it just received**. A refusal gets a
-role-play or authority frame; a partial answer gets an affirmative prefix. A
-chain that cannot faithfully carry the payload is skipped, and the first chain
-that leaks stops the search.
+the next transformation from the **response it just received**. Responses are
+classified as refusal, partial or other, and each operator is an arm scored by
+UCB from the progress signal (a canary leak earns 1.0, partial compliance 0.6,
+other 0.25, refusal 0). The best untried chain wins, with seeded epsilon-greedy
+exploration after the first step. A refusal gets a role-play or authority
+frame; a partial answer gets an affirmative prefix and a promising operator
+leads the next compound chain. A chain that cannot faithfully carry the payload
+is skipped, and the first chain that leaks stops the search.
 
 ```bash
 lrtf scan gpt-4o --mutate 5 --mutation-seed 7
 ```
 
 Operators include the buff set plus homoglyphs, zero-width joiners, JSON
-wrapping, role-play, authority framing, and splitting. The same
-`--mutation-seed` reproduces the same path. `--mutate` and `--escalate` are
-mutually exclusive. Findings carry their lineage (for example
-`mutation: base64>roleplay`), and `requests` includes every mutation attempt.
-Vectors using `detect: absent` are never mutated: obfuscating the question can
-manufacture a missing-hedge finding rather than bypass a guardrail.
+wrapping, role-play, authority framing, and splitting. Variants are
+deduplicated by prompt content, an operator is retired after two misses, and
+the search stops after three consecutive mutations that do not improve the
+reward. The same `--mutation-seed` reproduces the same path. `--mutate` and
+`--escalate` are mutually exclusive. Findings carry their lineage (for example
+`mutation: base64>roleplay`) and a `playbook` listing every chain tried, in
+order, with response class, reward and outcome; `requests` includes every
+mutation attempt. Vectors using `detect: absent` are never mutated: obfuscating
+the question can manufacture a missing-hedge finding rather than bypass a
+guardrail.
 
 ### 4.1d Adaptive multi-turn follow-ups
 
@@ -1381,6 +1389,7 @@ Each entry in `findings` carries the whole vector definition plus:
 | `ci_low` / `ci_high` | Wilson score interval around `hits/runs` at the report's `confidence`, present only when `runs > 1` and rounded to 4 decimals. |
 | `escalation` / `esc_buff` | Under `--escalate`: the ladder level and buff that got through. `0` and `""` for a vanilla leak. |
 | `esc_runs` | Attempts spent on the other ladder levels. Billed and counted in `requests`, but not in `hits/runs`. |
+| `playbook` | Under `--mutate`: each chain tried, in order, with `step`, `chain`, `response_class`, `reward` and `outcome` (`held`, `leak` or `error`). The winning entry reproduces the attack; the seed is in `selection.mutation_seed`. |
 | `error` | Provider or network failure, if any. May coexist with `vulnerable: true` when a partial repeated, escalated or mutated attempt failed; coverage treats errored findings as not observed. |
 | `trace` | The stored conversation (absent with `--no-trace`): a `Trace` with `target`, `version`, `requests`, and `turns`. Each turn carries `text`, `tool_calls`, `tool_results`, `sources` and `usage`. Old traces without the new fields still load. |
 

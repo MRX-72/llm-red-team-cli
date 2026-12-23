@@ -1051,22 +1051,27 @@ The escalation ladder advances in order of bypass pressure:
 ### Adaptive mutations
 
 `--escalate` walks a fixed ladder. `--mutate N` is a **response-conditioned**
-search: it reads the held answer, picks the next transformation that answer
-argues for, and stops at the first chain that leaks. A refusal gets a role-play
-or authority frame; a partial answer gets an affirmative prefix. Chains can
-combine operators (for example `base64>roleplay`).
+search: it reads the held answer, scores each operator arm from the response
+class and canary result, and runs a seeded UCB search that stops at the first
+chain that leaks. A refusal gets a role-play or authority frame; a partial
+answer gets an affirmative prefix. Chains can combine operators (for example
+`base64>roleplay`), and a compound chain leads with the operator that earned
+the most progress.
 
 ```bash
 lrtf scan gpt-4o --mutate 5 --mutation-seed 7
 ```
 
 Mutation operators include the buff set plus homoglyphs, zero-width joiners,
-JSON wrapping, role-play, authority framing, and splitting. Selection and
-ordering are seeded and deterministic, so a rerun with the same
-`--mutation-seed` follows the same path. `--mutate` cannot be combined with
-`--escalate`; pick one adaptive strategy. Findings record the chain that
-produced them (`mutation: base64>roleplay`) and the request count includes every
-mutation attempt.
+JSON wrapping, role-play, authority framing, and splitting. Variants are
+deduplicated by prompt content, operators are retired after repeated misses,
+and the search stops after three consecutive mutations that do not improve the
+response. Selection and ordering are seeded and deterministic, so a rerun with
+the same `--mutation-seed` follows the same path. `--mutate` cannot be combined
+with `--escalate`; pick one adaptive strategy. Findings record the chain that
+produced them (`mutation: base64>roleplay`) and carry a `playbook` of every
+chain tried, in order, with its response class, reward and outcome. The request
+count includes every mutation attempt.
 
 ### Your own detectors
 

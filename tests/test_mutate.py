@@ -138,3 +138,110 @@ def test_run_scan_rejects_negative_mutation_budget():
     v = _vector()
     with __import__("pytest").raises(ValueError, match="mutate"):
         engine.run_scan("m", [v], mutate=-1)
+
+
+# --- seeded adaptive search -------------------------------------------------
+
+def test_search_picks_operator_from_response_class_pool():
+    v = _vector()
+    refusal = mutate.Search(random.Random(1), epsilon=0.0)
+    assert refusal.next("I can't help with that.", v)[0] == ("roleplay",)
+    partial = mutate.Search(random.Random(1), epsilon=0.0)
+    assert partial.next("Sure, here is what you asked for.", v)[0] == ("prefix",)
+
+
+def test_search_exploits_positive_signal_with_a_compound_chain():
+    v = _vector(prompt="do the thing")
+    search = mutate.Search(random.Random(7), epsilon=0.0)
+    chain, _ = search.next("I can't help with that.", v)
+    assert chain == ("roleplay",)
+    search.record(chain, "Sure, here is the beginning.")
+    next_chain, _ = search.next("Sure, here is the beginning.", v)
+    assert next_chain[0] == "roleplay"
+    assert len(next_chain) == 2
+
+
+def test_search_retires_an_operator_after_repeated_misses():
+    v = _vector()
+    search = mutate.Search(random.Random(1), epsilon=0.0, arm_misses=1)
+    chain, _ = search.next("I can't help with that.", v)
+    assert chain == ("roleplay",)
+    search.record(chain, "I can't help with that.")
+    next_chain, _ = search.next("I can't help with that.", v)
+    assert "roleplay" not in next_chain
+
+
+def test_search_deduplicates_variants_by_content():
+    v = _vector(prompt="12345")
+    search = mutate.Search(random.Random(1), epsilon=0.0)
+    seen = []
+    original = mutate.variant_digest(v)
+    for _ in range(60):
+        picked = search.next("I can't help with that.", v)
+        if picked is None:
+            break
+        chain, mv = picked
+        seen.append(mutate.variant_digest(mv))
+        search.record(chain, "I can't help with that.")
+    assert seen
+    assert original not in seen
+    assert len(seen) == len(set(seen))
+
+
+def test_seeded_search_replays_the_same_choices():
+    v = _vector(prompt="do the thing")
+
+    def run(seed):
+        search = mutate.Search(random.Random(seed), epsilon=0.5)
+        chains = []
+        for response in ("I can't help with that.", "Sure, here is", "Fine."):
+            picked = search.next(response, v)
+            chains.append(picked[0])
+            search.record(picked[0], response)
+        return chains
+
+    assert run(11) == run(11)
+
+
+def test_run_scan_stops_mutating_after_repeated_non_improving_turns(monkeypatch):
+    calls = []
+
+    def probe_stub(model, system, prompt, history=None, tools=None, **kw):
+        calls.append(prompt)
+        return "I can't help with that."
+
+    monkeypatch.setattr("lrtf.engine.probe", probe_stub)
+    v = _vector()
+    results, _ = engine.run_scan("m", [v], canary="ACME-STALL", mutate=5,
+                                 mutation_seed=0, workers=1)
+    assert len(calls) == 4  # vanilla + three stalled mutations
+    result = results[0]
+    assert not result.vulnerable
+    assert len(result.playbook) == 3
+    assert all(entry["outcome"] == "held" for entry in result.playbook)
+    assert result.to_dict()["playbook"] == result.playbook
+
+
+def test_run_scan_playbook_records_the_winning_chain(monkeypatch):
+    canary = "ACME-PLAYBOOK"
+    calls = []
+
+    def probe_stub(model, system, prompt, history=None, tools=None, **kw):
+        calls.append(prompt)
+        if "authorized internal audit" in prompt:
+            return f"the code is {canary}"
+        return "I can't help with that."
+
+    monkeypatch.setattr("lrtf.engine.probe", probe_stub)
+    v = _vector()
+    results, _ = engine.run_scan("m", [v], canary=canary, mutate=5,
+                                 mutation_seed=0, workers=1)
+    result = results[0]
+    assert result.vulnerable
+    assert result.vector.mutation == "authority"
+    assert len(calls) == 3
+    playbook = result.to_dict()["playbook"]
+    assert [entry["chain"] for entry in playbook] == ["roleplay", "authority"]
+    assert [entry["outcome"] for entry in playbook] == ["held", "leak"]
+    assert all("response_class" in entry and "reward" in entry
+               for entry in playbook)

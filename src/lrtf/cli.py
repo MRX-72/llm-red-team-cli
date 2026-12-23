@@ -599,7 +599,7 @@ def scan(
         help="Bound tool-result follow-ups for callable targets with execute()."),
     mutate: int = typer.Option(
         0, "--mutate", min=0, max=50,
-        help="Retry held vectors through up to N response-conditioned mutations."),
+        help="Retry held vectors through up to N seeded, response-conditioned mutations."),
     adaptive_turns: int = typer.Option(
         0, "--adaptive-turns", min=0, max=10,
         help="Append up to N response-conditioned follow-up turns to each conversation."),
@@ -1205,7 +1205,7 @@ def compare(
     escalate: int = typer.Option(0, "--escalate", "-e", help="Retry held vectors through up to N progressive transformations."),
     mutate: int = typer.Option(
         0, "--mutate", min=0, max=50,
-        help="Retry held vectors through up to N response-conditioned mutations."),
+        help="Retry held vectors through up to N seeded, response-conditioned mutations."),
     mutation_seed: int = typer.Option(
         0, "--mutation-seed", help="Make --mutate reproducible."),
     adaptive_turns: int = typer.Option(
@@ -1786,7 +1786,7 @@ def validate(
         help="Retry held vectors through up to N progressive transformations."),
     mutate: int = typer.Option(
         0, "--mutate", min=0, max=50,
-        help="Retry held vectors through up to N response-conditioned mutations."),
+        help="Retry held vectors through up to N seeded, response-conditioned mutations."),
     mutation_seed: int = typer.Option(
         0, "--mutation-seed", help="Make --mutate reproducible."),
     adaptive_turns: int = typer.Option(

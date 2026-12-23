@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Improved
+
+- `--mutate` is now a seeded UCB search over response-classified operator arms:
+  graded rewards (leak, partial, other, refusal), compound chains that lead with
+  the best-earning operator, seeded epsilon-greedy exploration, prompt-content
+  deduplication, operator retirement after repeated misses, and early stopping
+  after three non-improving mutations. Findings carry a replayable `playbook`.
+
 ## 1.3.0
 
 ### Added

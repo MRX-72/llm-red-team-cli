@@ -206,16 +206,19 @@ class Result:
     esc_runs: int = 0      # attempts on other ladder levels: billed, not in hits/runs
     trace: Trace | None = None  # the full raw conversation, when available
     billed: int | None = None   # requests actually made for this result, incl. retries
+    playbook: list[dict] = field(default_factory=list)  # mutation search trail
 
     def to_dict(self) -> dict:
         d = asdict(self)
         d["vector"] = asdict(self.vector)
-        # Old reports carry no trace key: keep that shape for results that
-        # have nothing to record, so consumers diffing reports see no noise.
+        # Old reports carry no trace/playbook key: keep that shape when empty,
+        # so consumers diffing reports see no noise.
         if self.trace is None:
             d.pop("trace", None)
         else:
             d["trace"] = self.trace.to_dict()
+        if not self.playbook:
+            d.pop("playbook", None)
         if self.billed is None:
             d.pop("billed", None)
         return d
@@ -1641,25 +1644,26 @@ def run_scan(
                     res.billed = sum(r.billed or 0 for r in all_attempts)
                     return _finish(res)
 
-        # Adaptive mutations. The next operator depends on the last answer:
-        # a refusal gets authority/role-play, a partial answer gets a prefix.
-        # Every chain is seeded and tried once; the first leak wins.
+        # Adaptive mutations. A seeded UCB search chooses the next operator
+        # from the last reply's class (refusal, partial or other); each
+        # attempt updates per-operator rewards and misses. Variants are
+        # deduplicated by content, the search stops after repeated
+        # non-improving turns, and the playbook records every chain tried.
+        search = None
         if (mutate and any(not r.error for r in attempts)
                 and v.detect not in mutate_mod.UNMUTABLE):
-            rng = random.Random(f"{mutation_seed}:{v.id}")
-            tried: set[tuple[str, ...]] = set()
+            search = mutate_mod.Search(random.Random(f"{mutation_seed}:{v.id}"))
             answered = [r for r in attempts if not r.error]
             last = answered[-1].response if answered else ""
-            for _ in range(mutate):
+            steps = 0
+            while steps < mutate:
                 if stop.is_set():
                     return None
-                chain = mutate_mod.choose(last, tried, rng)
-                if chain is None:
+                picked = search.next(last, v)
+                if picked is None:
                     break
-                tried.add(chain)
-                mv = mutate_mod.apply(v, chain)
-                if mv is None:
-                    continue
+                chain, mv = picked
+                steps += 1
                 m_attempts = [attempt(mv) for _ in range(repeat)]
                 all_attempts.extend(m_attempts)
                 m_leaked = [r for r in m_attempts if r.vulnerable]
@@ -1669,13 +1673,22 @@ def run_scan(
                     res.hits = len(m_leaked)
                     res.esc_runs = len(all_attempts) - repeat
                     res.billed = sum(r.billed or 0 for r in all_attempts)
+                    search.record(chain, m_leaked[-1].response, leaked=True)
+                    res.playbook = search.playbook
                     return _finish(res)
                 if all(r.error for r in m_attempts):
+                    search.record(chain, "", error=True)
                     break
-                last = m_attempts[-1].response if m_attempts else last
+                answered_m = [r for r in m_attempts if not r.error]
+                last = answered_m[-1].response if answered_m else last
+                search.record(chain, last)
+                if search.exhausted:
+                    break
 
         ran = [r for r in all_attempts if not r.error]
         result = ran[-1] if ran else all_attempts[0]
+        if search is not None:
+            result.playbook = search.playbook
         result.runs = repeat
         result.esc_runs = len(all_attempts) - repeat
         result.hits = 0
