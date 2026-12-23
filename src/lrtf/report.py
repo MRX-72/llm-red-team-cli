@@ -130,6 +130,17 @@ def _prepared(report: object) -> dict:
             replies = f.get("replies")
             f["replies"] = ([r for r in replies if isinstance(r, str)]
                             if isinstance(replies, list) else [])
+            runs = max(1, _as_int(f.get("runs", 1), 1))
+            f["runs"] = runs
+            f["hits"] = max(0, min(_as_int(f.get("hits", 0), 0), runs))
+            f["turn"] = max(0, _as_int(f.get("turn", 0), 0))
+            for key in ("ci_low", "ci_high", "posterior_low", "posterior_high"):
+                value = f.get(key)
+                if (isinstance(value, (int, float)) and not isinstance(value, bool)
+                        and 0.0 <= value <= 1.0):
+                    f[key] = float(value)
+                else:
+                    f.pop(key, None)
             findings.append(f)
     out = dict(src)
     out["findings"] = findings
@@ -156,7 +167,11 @@ def _prepared(report: object) -> dict:
     out["blank"] = _as_int(src.get("blank", 0))
     out["skipped"] = _as_int(src.get("skipped", 0))
     confidence = src.get("confidence", 0.95)
-    out["confidence"] = confidence if isinstance(confidence, (int, float)) else 0.95
+    if not (isinstance(confidence, (int, float))
+            and not isinstance(confidence, bool)
+            and 0 < confidence < 1):
+        confidence = 0.95
+    out["confidence"] = confidence
     out["target"] = src.get("target") if isinstance(src.get("target"), dict) else {}
     out["escalations"] = src.get("escalations") if isinstance(src.get("escalations"), dict) else {}
     return out

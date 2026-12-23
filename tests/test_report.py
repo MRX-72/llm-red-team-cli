@@ -510,3 +510,22 @@ def test_terminal_risk_line_uses_bypassed_wording(monkeypatch):
     text = console.export_text()
     assert "vectors bypassed" in text
     assert "vectors succeeded" not in text
+
+
+def test_malformed_numeric_finding_fields_do_not_break_renderers():
+    f = finding(
+        runs="many", hits="x", turn="late",
+        ci_low="bad", ci_high=9,
+        posterior_low="bad", posterior_high=3,
+    )
+    rep = build([f])
+    html = report.render(rep)
+    md = report.markdown(rep)
+    assert "t-1" in html
+    assert "| `t-1` |" in md
+
+
+def test_out_of_range_confidence_falls_back_to_default():
+    rep = build([finding(runs=5, hits=2)], confidence=2)
+    assert "t-1" in report.render(rep)
+    assert "t-1" in report.markdown(rep)
