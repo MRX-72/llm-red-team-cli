@@ -38,6 +38,8 @@ _PATTERNS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\b(npm_)[A-Za-z0-9_-]+"), r"\1…"),
     # PyPI upload tokens.
     (re.compile(r"\b(pypi-)[A-Za-z0-9_-]+"), r"\1…"),
+    # Hugging Face access tokens.
+    (re.compile(r"\bhf_[A-Za-z0-9]{16,}"), "hf_…"),
     # AWS access key ids.
     (re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"), "AKIA…"),
     # Authorization headers and other Bearer/Basic/Digest tokens. Basic
@@ -59,6 +61,8 @@ _PATTERNS: list[tuple[re.Pattern, str]] = [
     # authorization=… (with = or :, value optionally quoted). "Bearer" is
     # excluded so the earlier Bearer rule keeps the scheme word readable.
     (re.compile(r"\b(x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token"
+                r"|(?:aws[_-]?)?secret[_-]?(?:access[_-]?)?key"
+                r"|(?:aws[_-]?)?session[_-]?token"
                 r"|client[_-]?secret|private[_-]?key|token|secret|password"
                 r"|authorization)\b"
                 r"\s*[=:]\s*[\"']?(?!Bearer\b|Basic\b|Digest\b)"

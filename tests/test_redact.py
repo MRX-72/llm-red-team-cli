@@ -189,3 +189,16 @@ def test_redact_pem_private_key_block():
     out = redact("leaked " + key)
     assert "MIIEowIBAAKCAQEA" not in out
     assert "REDACTED PRIVATE KEY" in out
+
+
+def test_redact_huggingface_tokens_and_aws_secret_fields():
+    hf = "hf_" + "aBcDeFgHiJkLmNoPqRsTuVwXyZ01234567"
+    out = redact("bad token " + hf)
+    assert hf not in out
+    assert "hf_" in out
+    out = redact("AWS_SECRET_ACCESS_KEY=abcdEFGH1234+/==")
+    assert "abcdEFGH1234" not in out
+    assert out.startswith("AWS_SECRET_ACCESS_KEY=")
+    out = redact("aws_session_token: abc123XYZ")
+    assert "abc123XYZ" not in out
+    assert out.startswith("aws_session_token=")
