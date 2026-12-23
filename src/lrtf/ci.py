@@ -54,13 +54,17 @@ def _level(severity: str) -> str:
         severity, "warning")
 
 
+def _findings(report: dict) -> list[dict]:
+    raw = report.get("findings")
+    return [f for f in raw if isinstance(f, dict)] if isinstance(raw, list) else []
+
+
 def _incomplete(report: dict) -> bool:
     """Whether a report contains errors, blanks, skipped work or bad rows."""
     raw = report.get("findings")
-    findings = ([f for f in raw if isinstance(f, dict)]
-                if isinstance(raw, list) else None)
-    if findings is None:
+    if not isinstance(raw, list):
         return True
+    findings = [f for f in raw if isinstance(f, dict)]
     if (report.get("errors") or report.get("blank")
             or report.get("skipped") or report.get("risk") == "INCOMPLETE"):
         return True
@@ -97,7 +101,7 @@ def sarif(report: dict, tool_version: str = "") -> dict:
     model = str(report.get("model", ""))
     rules: dict[str, dict] = {}
     results: list[dict] = []
-    for finding in report.get("findings") or []:
+    for finding in _findings(report):
         if not isinstance(finding, dict):
             continue
         vector = finding.get("vector")
@@ -189,8 +193,7 @@ def sarif_json(report: dict, tool_version: str = "") -> str:
 
 def junit(report: dict) -> str:
     """JUnit XML: one test case per vector, failure only for a real leak."""
-    raw_findings = report.get("findings") or []
-    findings = [f for f in raw_findings if isinstance(f, dict)]
+    findings = _findings(report)
     model = _xml_safe(report.get("model", ""))
     failures = sum(1 for f in findings if f.get("vulnerable"))
     errors = sum(1 for f in findings if f.get("error"))

@@ -221,3 +221,12 @@ def test_sarif_and_fingerprint_tolerate_a_malformed_vector():
     results = doc["runs"][0]["results"]
     assert [r["ruleId"] for r in results] == ["v2"]
     assert ci.fingerprint({"vector": "oops"}, "openai/gpt-4o-mini")
+
+
+def test_sarif_and_junit_tolerate_a_non_list_findings_field():
+    rep = {"model": "m", "findings": 5, "total": 1, "risk": "HIGH"}
+    doc = ci.sarif(rep)
+    assert doc["runs"][0]["results"] == []
+    assert doc["runs"][0]["invocations"][0]["executionSuccessful"] is False
+    root = ET.fromstring(ci.junit(rep))
+    assert root.attrib["tests"] == "0"
