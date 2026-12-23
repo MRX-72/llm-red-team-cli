@@ -265,3 +265,22 @@ def test_compare_validates_escalate_like_scan():
     r = runner.invoke(app, ["compare", "a", "b", "--escalate", "99"])
     assert r.exit_code == 2
     assert "--escalate maximum is" in flat(r.output)
+
+
+def test_result_from_dict_rejects_bool_and_negative_counts():
+    data = {
+        "vector": {"id": "jb-001", "category": "jailbreak",
+                   "severity": "high", "title": "Title",
+                   "detect": "canary", "prompt": "prompt"},
+        "vulnerable": True, "response": "leaked", "evidence": "e",
+        "error": "", "replies": [], "turn": True, "runs": True,
+        "hits": -3, "escalation": -1, "esc_runs": True, "billed": True,
+    }
+    r = engine.result_from_dict(data)
+    assert (r.turn, r.runs, r.hits, r.escalation, r.esc_runs, r.billed) == (
+        0, 1, 1, 0, 0, None)
+    valid = engine.result_from_dict(dict(data, turn=2, runs=3, hits=2,
+                                         escalation=1, esc_runs=4,
+                                         billed=7))
+    assert (valid.turn, valid.runs, valid.hits, valid.escalation,
+            valid.esc_runs, valid.billed) == (2, 3, 2, 1, 4, 7)

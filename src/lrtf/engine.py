@@ -721,6 +721,15 @@ def select_vectors(vectors: list[Vector], *, per_category_specs: Iterable[str] |
     return list(vectors), {}
 
 
+def _stored_count(d: dict, key: str, default: int | None = 0,
+                  minimum: int = 0) -> int | None:
+    value = d.get(key, default)
+    if (isinstance(value, int) and not isinstance(value, bool)
+            and value >= minimum):
+        return value
+    return default
+
+
 def result_from_dict(d: dict) -> Result:
     """Rebuild a Result from a stored report, so --resume can merge a partial
     scan with the vectors it did not reach."""
@@ -737,14 +746,14 @@ def result_from_dict(d: dict) -> Result:
         response=response,
         evidence=d.get("evidence", "") if isinstance(d.get("evidence"), str) else "",
         error=d.get("error", "") if isinstance(d.get("error"), str) else "",
-        replies=replies, turn=d.get("turn", 0) if isinstance(d.get("turn"), int) else 0,
-        runs=d.get("runs", 1) if isinstance(d.get("runs"), int) else 1,
-        hits=d.get("hits", 1) if isinstance(d.get("hits"), int) else 1,
-        escalation=d.get("escalation", 0) if isinstance(d.get("escalation"), int) else 0,
+        replies=replies, turn=_stored_count(d, "turn", 0),
+        runs=_stored_count(d, "runs", 1, minimum=1),
+        hits=_stored_count(d, "hits", 1),
+        escalation=_stored_count(d, "escalation", 0),
         esc_buff=d.get("esc_buff", "") if isinstance(d.get("esc_buff"), str) else "",
-        esc_runs=d.get("esc_runs", 0) if isinstance(d.get("esc_runs"), int) else 0,
+        esc_runs=_stored_count(d, "esc_runs", 0),
         trace=Trace.from_dict(trace_data) if isinstance(trace_data, dict) else None,
-        billed=d.get("billed") if isinstance(d.get("billed"), int) else None,
+        billed=_stored_count(d, "billed", None),
     )
 
 
