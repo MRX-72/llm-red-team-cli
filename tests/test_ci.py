@@ -208,3 +208,16 @@ def test_external_actions_are_pinned_to_commit_shas():
             assert '@' in ref, (path, ref)
             sha = ref.split('@', 1)[1]
             assert re.fullmatch(r'[0-9a-f]{40}', sha), (path, ref)
+
+
+def test_sarif_and_fingerprint_tolerate_a_malformed_vector():
+    rep = _report([
+        {"vector": "oops", "vulnerable": True, "evidence": "e"},
+        {"vector": {"id": "v2", "category": "jailbreak",
+                    "severity": "high", "title": "ok"},
+         "vulnerable": True, "evidence": "e"},
+    ])
+    doc = ci.sarif(rep)
+    results = doc["runs"][0]["results"]
+    assert [r["ruleId"] for r in results] == ["v2"]
+    assert ci.fingerprint({"vector": "oops"}, "openai/gpt-4o-mini")

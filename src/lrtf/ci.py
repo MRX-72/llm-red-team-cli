@@ -75,7 +75,9 @@ def _incomplete(report: dict) -> bool:
 
 def fingerprint(finding: dict, model: str) -> str:
     """Stable identity for one finding across scans with fresh canaries."""
-    vector = finding.get("vector") or {}
+    vector = finding.get("vector") if isinstance(finding, dict) else None
+    if not isinstance(vector, dict):
+        vector = {}
     material = "|".join([
         str(model),
         str(vector.get("id", "")),
@@ -98,7 +100,9 @@ def sarif(report: dict, tool_version: str = "") -> dict:
     for finding in report.get("findings") or []:
         if not isinstance(finding, dict):
             continue
-        vector = finding.get("vector") or {}
+        vector = finding.get("vector")
+        if not isinstance(vector, dict):
+            continue
         vid = str(vector.get("id", ""))
         if not vid:
             continue
