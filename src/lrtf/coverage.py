@@ -56,6 +56,10 @@ def _newer(current: str, candidate: str) -> str:
     a, b = _timestamp(current), _timestamp(candidate)
     if a is not None and b is not None:
         return candidate if b > a else current
+    if b is not None:
+        return candidate
+    if a is not None:
+        return current
     return candidate if candidate > current else current
 
 

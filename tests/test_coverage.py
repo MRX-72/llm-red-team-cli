@@ -173,3 +173,16 @@ def test_coverage_cli_accepts_a_ledger_without_reports(tmp_path):
                             "--vectors", str(vectors), "--ledger", str(path)])
     assert r.exit_code == 0, r.output
     assert "1/2" in r.output
+
+
+def test_coverage_prefers_a_parseable_timestamp_over_garbage():
+    vectors = [_vector("v1")]
+    reports = [
+        _report("bad-first", [_finding("v1")], scanned="zzz"),
+        _report("valid", [_finding("v1", vulnerable=True, response="leak")],
+                scanned="2026-02-01T00:00:00+00:00"),
+        _report("bad-last", [_finding("v1")], scanned="zzzz"),
+    ]
+    data = coverage.coverage(vectors, reports)
+    row = data["vectors"][0]
+    assert row["last_seen"] == "2026-02-01T00:00:00+00:00"
