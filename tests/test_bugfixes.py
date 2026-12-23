@@ -328,3 +328,20 @@ def test_malformed_escalation_counts_do_not_break_renderers():
     assert "Escalation." in md
     assert "base64: 2" in md
     assert "rot13: 0" in md
+
+
+def test_report_renderers_tolerate_malformed_trace_and_vector_text():
+    f = _finding_for("jb-003", True, "leak")
+    f["vector"].update(prompt={"bad": "prompt"}, turns=[None, {"bad": "turn"}])
+    f["trace"] = {"turns": [
+        "not-a-turn",
+        {"tool_calls": [None, {"name": "lookup", "arguments": {"k": 1}}],
+         "tool_results": [None, {"name": "lookup", "content": "ok"}],
+         "sources": [None, {"id": "src-1", "content": "doc"}]},
+    ]}
+    rep = _report_for([f], vulnerable=1)
+    html = report.render(rep)
+    md = report.markdown(rep)
+    for out in (html, md):
+        assert "lookup" in out
+        assert "src-1: doc" in out

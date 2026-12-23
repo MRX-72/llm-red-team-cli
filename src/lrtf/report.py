@@ -123,7 +123,27 @@ def _prepared(report: object) -> dict:
             v["category"] = v.get("category") if isinstance(v.get("category"), str) else ""
             v["title"] = v.get("title") if isinstance(v.get("title"), str) else ""
             v["severity"] = severity
+            raw_turns = v.get("turns")
+            v["turns"] = ([t for t in raw_turns if isinstance(t, str)]
+                          if isinstance(raw_turns, list) else [])
+            v["prompt"] = v.get("prompt") if isinstance(v.get("prompt"), str) else ""
             f["vector"] = v
+            raw_trace = f.get("trace")
+            trace = dict(raw_trace) if isinstance(raw_trace, dict) else {}
+            raw_trace_turns = trace.get("turns")
+            trace_turns = []
+            if isinstance(raw_trace_turns, list):
+                for raw_tt in raw_trace_turns:
+                    if not isinstance(raw_tt, dict):
+                        continue
+                    tt = dict(raw_tt)
+                    for key in ("tool_calls", "tool_results", "sources"):
+                        items = tt.get(key)
+                        tt[key] = ([item for item in items if isinstance(item, dict)]
+                                   if isinstance(items, list) else [])
+                    trace_turns.append(tt)
+            trace["turns"] = trace_turns
+            f["trace"] = trace
             f["vulnerable"] = bool(f.get("vulnerable"))
             f["response"] = f.get("response") if isinstance(f.get("response"), str) else ""
             f["evidence"] = f.get("evidence") if isinstance(f.get("evidence"), str) else ""
