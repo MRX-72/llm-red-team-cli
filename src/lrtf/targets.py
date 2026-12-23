@@ -190,7 +190,7 @@ class HttpTarget:
                 short_body = raw.decode("utf-8", "replace")
             except Exception:
                 short_body = ""
-            short_body = " ".join(short_body.split())[:200]
+            short_body = redact(short_body, 200)
             raise RuntimeError(f"HTTPError: {exc.code} {short_body}") from exc
 
         try:

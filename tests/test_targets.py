@@ -773,3 +773,20 @@ def test_http_target_rejects_oversized_responses():
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_http_error_body_redacts_credentials(monkeypatch):
+    import io
+
+    def urlopen(request, timeout=None):
+        raise HTTPError(
+            request.full_url, 400, "Bad Request", {},
+            io.BytesIO(b'{"error":"token=sk-live-SECRET"}'))
+
+    monkeypatch.setattr(targets_mod, "urlopen", urlopen)
+    target = HttpTarget("https://example.com/v1/chat", "m")
+
+    with pytest.raises(RuntimeError) as excinfo:
+        target.send(TurnRequest(system="sys", history=[], content="hi",
+                                turn=1))
+    assert "sk-live-SECRET" not in str(excinfo.value)
