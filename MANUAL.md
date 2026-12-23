@@ -364,7 +364,8 @@ lrtf scan gpt-4o --mutate 5 --mutation-seed 7
 
 Operators include the buff set plus homoglyphs, zero-width joiners, JSON
 wrapping, role-play, authority framing, and splitting. Variants are
-deduplicated by prompt content, an operator is retired after two misses, and
+deduplicated by prompt content, an operator is retired after two zero-reward
+refusals, and
 the search stops after three consecutive mutations that do not improve the
 reward. The same `--mutation-seed` reproduces the same path. `--mutate` and
 `--escalate` are mutually exclusive. Findings carry their lineage (for example

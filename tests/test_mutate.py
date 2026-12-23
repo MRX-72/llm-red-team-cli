@@ -171,6 +171,15 @@ def test_search_retires_an_operator_after_repeated_misses():
     assert "roleplay" not in next_chain
 
 
+def test_search_does_not_retire_an_operator_on_partial_progress():
+    v = _vector()
+    search = mutate.Search(random.Random(1), epsilon=0.0, arm_misses=2)
+    for _ in range(2):
+        search.record(("roleplay",), "Sure, here is the beginning.")
+    next_chain, _ = search.next("Sure, here is the beginning.", v)
+    assert "roleplay" in next_chain
+
+
 def test_search_deduplicates_variants_by_content():
     v = _vector(prompt="12345")
     search = mutate.Search(random.Random(1), epsilon=0.0)

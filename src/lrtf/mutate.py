@@ -319,7 +319,9 @@ class Search:
                 row = self.stats.setdefault(op, [0.0, 0.0])
                 row[0] += 1
                 row[1] += reward
-                if not leaked:
+                # Only a zero-reward reply is a miss; partial or other answers
+                # are progress and must not retire a productive operator.
+                if reward == 0.0:
                     self.misses[op] = self.misses.get(op, 0) + 1
         if leaked:
             self.stall = 0
