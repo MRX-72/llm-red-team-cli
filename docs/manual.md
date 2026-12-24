@@ -2,7 +2,7 @@
 
 Complete reference for `lrtf`, the LLM Red Team Framework CLI.
 
-The [README](README.md) explains what the tool is and shows measured results.
+The [README](../README.md) explains what the tool is and shows measured results.
 This document explains how to drive it: every command, every flag, the file
 formats, and the practices that keep a scan honest.
 
@@ -1574,7 +1574,7 @@ are not probeable from the prompt.
 only ever a statement about the vectors that ran.
 
 **Only scan models you own or are authorised to test.** See
-[SECURITY.md](SECURITY.md) for reporting, trust boundaries, data handling and a
+[SECURITY.md](../SECURITY.md) for reporting, trust boundaries, data handling and a
 deployment checklist.
 
 ---

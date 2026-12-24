@@ -31,7 +31,7 @@ by older versions remain readable by `lrtf verify`, `lrtf diff`, `lrtf gate` and
   abusive material.
 - A clean report means the selected vectors did not get through. It is not a
   certification that a model or application is safe. See the Scope and limits
-  section of [MANUAL.md](MANUAL.md).
+  section of the [user manual](docs/manual.md#18-scope-and-limits).
 
 ## Trust boundaries
 

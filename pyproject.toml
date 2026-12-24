@@ -36,7 +36,7 @@ dev = ["pytest>=8.0", "ruff>=0.9"]
 [project.urls]
 Homepage = "https://github.com/MRX-72/llm-red-team-cli"
 Issues = "https://github.com/MRX-72/llm-red-team-cli/issues"
-Documentation = "https://github.com/MRX-72/llm-red-team-cli/blob/main/MANUAL.md"
+Documentation = "https://github.com/MRX-72/llm-red-team-cli/blob/main/docs/README.md"
 
 [project.scripts]
 lrtf = "lrtf.cli:app"
