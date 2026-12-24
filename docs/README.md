@@ -23,5 +23,7 @@ vectors, and reports exactly what got past the guardrail. Start with the
 
 - [Security policy](../SECURITY.md)
 - [Contributing](../CONTRIBUTING.md)
+- [Commercial licensing](../COMMERCIAL.md)
+- [Contributor License Agreement](../CLA.md)
 - [Changelog](../CHANGELOG.md)
 - [Raw test results](../results/README.md)

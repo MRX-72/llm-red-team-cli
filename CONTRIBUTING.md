@@ -107,3 +107,11 @@ TARGET = target
 ```bash
 lrtf scan my-app --target ./examples/targets/callable.py
 ```
+
+## License and CLA
+
+LRTF is licensed under AGPL-3.0-or-later, with a commercial license available
+for closed-source or hosted use; see `LICENSE` and `COMMERCIAL.md`. Before your
+first pull request is merged, agree to the contributor agreement in `CLA.md` by
+commenting on the pull request. This lets the project include your contribution
+under both the open-source and commercial licenses.

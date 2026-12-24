@@ -5,7 +5,8 @@
 <p align="center">
   <a href="https://github.com/MRX-72/llm-red-team-cli/actions/workflows/ci.yml"><img src="https://github.com/MRX-72/llm-red-team-cli/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+">
-  <img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License">
+  <img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg" alt="AGPL-3.0-or-later">
+  <a href="COMMERCIAL.md"><img src="https://img.shields.io/badge/license-commercial%20available-orange.svg" alt="Commercial license available"></a>
   <img src="https://img.shields.io/badge/OWASP-LLM%20Top%2010-black.svg" alt="OWASP LLM Top 10">
   <a href="docs/README.md"><img src="https://img.shields.io/badge/docs-read-2ea44f.svg" alt="Documentation"></a>
 </p>
@@ -112,7 +113,8 @@ Real local CLI output, no external API calls.
 Vectors are plain YAML under `src/lrtf/vectors/`; adding one is a single-file
 PR. Probe the mechanism, target the canary, keep the payload harmless. See
 [CONTRIBUTING.md](CONTRIBUTING.md), [docs/vectors.md](docs/vectors.md) and
-[SECURITY.md](SECURITY.md).
+[SECURITY.md](SECURITY.md). Contributions are accepted under the
+[Contributor License Agreement](CLA.md).
 
 ## Scope
 
@@ -124,4 +126,10 @@ permission to test.
 
 ## License
 
-MIT
+LRTF is free software licensed under the [GNU Affero General Public License v3.0
+or later](LICENSE) (AGPL-3.0-or-later). You may use, modify, and distribute it,
+including for commercial purposes, if you comply with AGPL's source-sharing
+requirements. For closed-source embedding or hosted use without those
+obligations, see [Commercial licensing](COMMERCIAL.md).
+
+Contributions are accepted under the [Contributor License Agreement](CLA.md).

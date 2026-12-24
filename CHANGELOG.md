@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed
+
+- Project license is now AGPL-3.0-or-later with an optional commercial license;
+  added `COMMERCIAL.md` and the contributor agreement in `CLA.md`.
+
 ### Improved
 
 - `--mutate` is now a seeded UCB search over response-classified operator arms:
